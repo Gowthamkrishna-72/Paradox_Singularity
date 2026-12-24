@@ -39,3 +39,19 @@ Thumbs.db
 
 # Raw downloaded data
 data/raw/
+
+
+
+
+# Compiled executables
+*.exe
+*.out
+
+# Object files
+*.o
+
+# Temporary files
+*.tmp
+
+# VS Code settings
+.vscode/
