@@ -1,0 +1,15 @@
+New BUY order: ID 1, Price 100, Quantity 10
+
+New BUY order: ID 2, Price 100, Quantity 5
+
+New SELL order: ID 3, Price 105, Quantity 5
+CANCELLED: BUY ID 1
+
+========== ORDER BOOK ==========
+
+BUY ORDERS:
+ID: 2 Price: 100 Quantity: 5
+
+SELL ORDERS:
+ID: 3 Price: 105 Quantity: 5
+================================

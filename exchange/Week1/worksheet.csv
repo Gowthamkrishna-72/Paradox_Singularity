@@ -1,0 +1,9 @@
+Test_ID,Test_Name,Description,Input_File,Expected_Result,Status
+TC01,Empty,Verify empty order book,tests/empty/orders.txt,Empty BUY and SELL books,PASSED
+TC02,No_Cross,Verify non-crossing orders,tests/no_cross/orders.txt,All orders remain unmatched,PASSED
+TC03,FIFO,Verify time priority at same price,tests/fifo/orders.txt,Earlier BUY order matched first,PASSED
+TC04,Price_Levels,Verify price priority,tests/levels/orders.txt,Highest BUY price matched first,PASSED
+TC05,Cancellation,Verify order cancellation,tests/cancel/orders.txt,Specified order removed from book,PASSED
+TC06,Sweep,Verify matching across price levels,tests/sweep/orders.txt,Incoming order matches multiple price levels,PASSED
+TC07,Custom,Verify custom cancellation scenarios,tests/my_test/orders.txt,Valid cancellation succeeds and invalid cancellation fails,PASSED
+```
