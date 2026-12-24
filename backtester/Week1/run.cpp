@@ -16,7 +16,8 @@ struct StockData {
     double close;
 };
 
-int main() {
+int main() 
+{
 
     // Initial trading settings
     double cash = 1000.00;
