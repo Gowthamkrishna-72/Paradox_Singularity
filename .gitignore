@@ -55,3 +55,6 @@ data/raw/
 
 # VS Code settings
 .vscode/
+
+# Raw corporate action downloads
+data/corporate_actions/raw/
