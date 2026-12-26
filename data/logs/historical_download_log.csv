@@ -1,0 +1,3 @@
+date,status,message
+2024-07-01,SUCCESS,Downloaded and ZIP validated
+2024-07-08,NOT_AVAILABLE,NSE archive returned HTTP 404
