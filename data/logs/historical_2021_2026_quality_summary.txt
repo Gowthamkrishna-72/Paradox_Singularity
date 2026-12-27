@@ -1,0 +1,9 @@
+SINGULARITY 2021-2026 DAILY DATA QUALITY REPORT
+=================================================
+Input: data\processed\historical_2021_2026\historical_prices_2021_2026.csv
+Total records scanned: 2494000
+Unique tickers observed: 3399
+Daily close move > 20.0% flags: 2179
+Zero-volume flags: 0
+Total quality flags logged: 2179
+Flags file: data\logs\historical_2021_2026_quality_flags.csv
