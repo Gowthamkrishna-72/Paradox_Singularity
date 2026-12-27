@@ -51,6 +51,9 @@ The corporate-action processing system supports:
 | `download_historical_bhavcopy.py` | Downloads historical NSE Bhavcopy archives. |
 | `extract_historical_bhavcopy.py` | Extracts and validates downloaded Bhavcopy archives. |
 | `process_corporate_actions.py` | Processes corporate-action records. |
+| `process_historical_bhavcopy_bulk.py` | Consolidates 2021–2026 Legacy and UDiFF Bhavcopy CSVs. |
+| `validate_historical_full.py` | Validates the 2021–2026 consolidated dataset and calendar. |
+| `reconcile_historical_sources.py` | Reconciles 2021–2026 consolidated records against raw CSVs in SQLite. |
 | `adjust_historical_prices.py` | Adjusts historical OHLCV data. |
 | `test_corporate_adjustments.py` | Tests adjustment calculations and date handling. |
 | `validate_data.py` | Validates processed datasets. |
@@ -90,12 +93,16 @@ The corporate-action processing system supports:
 - Six-day daily price-movement flags: 0.
 - Data-quality flags: 0.
 
+## 2021–2026 Historical Pipeline Status
+
+- `processed/historical_2021_2026/historical_prices_2021_2026.csv` — 2,494,000 unadjusted EQ records across 1,233 trading sessions (`2021-12-27` to `2026-12-24`) and 3,399 unique tickers.
+- `config/trading_calendar.csv` — 1,233 verified trading sessions.
+- `logs/full_historical_validation_report.txt` — Full structural & calendar validation: PASS.
+- `logs/historical_reconciliation.sqlite` & `logs/historical_reconciliation_report.txt` — Full 1,233-file source-to-output reconciliation (`2,494,000` keys, `12,470,000` field comparisons, `0` mismatches): PASS.
+
 ## Outstanding Validation
 
-- Exchange trading calendar integration is pending.
-- Exchange holidays and missing trading sessions have not been independently verified.
-- Independent second-source price verification is pending.
-- Manual comparison of 20 randomly selected records is pending.
-- Corporate-action source records still require independent verification.
+- Corporate-action source records across 2021–2026 require independent verification before generating a 5-year adjusted dataset.
+- Independent second-source price verification (`processed/second_source_prices.csv`) and manual comparison of 20 randomly selected records remain pending.
 
 **Note:** Structural validation passing does not establish independent market-data accuracy or complete historical coverage.

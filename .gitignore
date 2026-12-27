@@ -58,3 +58,8 @@ data/raw/
 
 # Raw corporate action downloads
 data/corporate_actions/raw/
+
+# Large generated historical datasets and SQLite databases
+*.sqlite
+*.sqlite-journal
+data/processed/historical_2021_2026/

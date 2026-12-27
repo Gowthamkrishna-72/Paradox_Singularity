@@ -120,22 +120,47 @@ This manual verification covers two selected corporate-action cases in the five-
 - Daily price-movement flags in the six-day final dataset: 0.
 - Data-quality flags recorded: 0.
 
-The trading calendar was unavailable during validation. Weekend checks were performed, but exchange-holiday verification could not be completed. Missing trading-session checks were skipped.
+The trading calendar (`data/config/trading_calendar.csv`) was integrated on 2026-12-27 with 1,233 trading sessions (`2021-12-27` to `2026-12-24`). Re-running `validate_data.py` with the calendar loaded passed all structural checks and recorded 82 `missing_trading_day` quality flags across the 5-day (20) and 6-day (62) datasets.
 
 Independent second-source comparison was not performed because `data/processed/second_source_prices.csv` was unavailable. Manual comparison of 20 randomly selected records remains pending.
 
 Zero movement flags and successful structural checks do not independently certify market-data accuracy.
 
+## 2021–2026 Historical Pipeline Validation (Updated 2026-12-27)
+
+### Completed Checks
+
+- [x] Historical archive download (`data/scripts/download_historical_bhavcopy.py`): 1,233 ZIP archives (`624` skipped, `609` downloaded, `72` HTTP 404 holidays, `0` failed).
+- [x] Archive extraction (`data/scripts/extract_historical_bhavcopy.py`): 1,233 CSV files extracted (`0` failed/conflicts).
+- [x] Bulk consolidation (`data/scripts/process_historical_bhavcopy_bulk.py`): 1,233 files (`623` Legacy, `610` UDiFF) consolidated into `data/processed/historical_2021_2026/historical_prices_2021_2026.csv`.
+- [x] Full structural & calendar validation (`data/scripts/validate_historical_full.py`): 2,494,000 records, 1,233/1,233 calendar sessions, 0 errors (`data/logs/full_historical_validation_report.txt`).
+- [x] Full SQLite source-to-output reconciliation (`data/scripts/reconcile_historical_sources.py`): 2,494,000 records and 12,470,000 field comparisons matched with 0 mismatches, 0 missing records, and 0 orphan records (`data/logs/historical_reconciliation_report.txt`).
+- [x] Independent sample audits (`data/logs/independent_source_audit_200.csv`, `data/logs/independent_source_audit_1000.csv`): 200/200 PASS and 1,000/1,000 PASS.
+
+### 2021–2026 Pipeline Metrics
+
+| Metric | Result |
+|---|---:|
+| Source archives & extracted CSVs | 1,233 |
+| Legacy / UDiFF files | 623 / 610 |
+| Consolidated EQ records | 2,494,000 |
+| Filtered non-EQ / non-CM records | 964,185 |
+| Distinct trading dates | 1,233 (`2021-12-27` to `2026-12-24`) |
+| Distinct tickers | 3,399 |
+| Duplicate `(date, ticker)` keys | 0 |
+| SQLite `output_records` (`source_seen=1`) | 2,494,000 |
+| SQLite `source_keys` | 2,494,000 |
+| Field comparisons (`open`, `high`, `low`, `close`, `volume`) | 12,470,000 |
+| Field mismatches / missing / orphans | 0 |
+
 ## Outstanding Work
 
-- [ ] Expand and verify historical coverage to the required five-year period.
-- [ ] Independently verify all corporate-action source records.
-- [ ] Complete second-source comparison of 20 random records.
-- [ ] Complete and document remaining data-quality checks.
-- [ ] Integrate and verify the exchange trading calendar.
-- [ ] Verify exchange holidays and missing trading sessions.
+- [ ] Independently verify all corporate-action source records for 2021–2026 and generate a corporate-action-adjusted 5-year dataset.
+- [ ] Complete second-source comparison (`data/processed/second_source_prices.csv`) and manual comparison of 20 random records.
+- [ ] Complete and document remaining data-quality checks (e.g. daily movement flags across 2021–2026).
+- [x] Integrate and verify the exchange trading calendar (`data/config/trading_calendar.csv`).
 - [ ] Obtain independent team validation and approvals.
-- [ ] Complete remaining team Pull Requests and reviews.
+- [ ] Complete remaining team Pull Requests and reviews (and restore/verify `.git` repository metadata if needed).
 - [ ] Confirm another team can rebuild the dataset using the README.
 
 ## Validation Notes
@@ -144,4 +169,4 @@ Record the checks performed, their results, reviewer and approval for each contr
 
 **Important:** Passing automated validation confirms the implemented structural and numerical checks. It does not independently certify the accuracy or completeness of source market data.
 
-**Current Data Validation Status:** Six-day structural validation and selected five-day corporate-action manual verification passed. Full historical coverage, independent source comparison, exchange-calendar verification and team approvals remain pending.
+**Current Data Validation Status:** Six-day structural validation, selected five-day corporate-action manual verification, and full 2021–2026 historical consolidation, calendar validation, and SQLite source-to-output reconciliation passed. Full 5-year corporate-action source verification/adjustment, independent second-source comparison, and team approvals remain pending.
