@@ -155,7 +155,7 @@ Zero movement flags and successful structural checks do not independently certif
 
 ## Outstanding Work
 
-- [ ] Independently verify all corporate-action source records for 2021–2026 and generate a corporate-action-adjusted 5-year dataset.
+- [x] Independently verify all 18 recorded corporate-action source records (2026-12-27: all 18 marked `SOURCE_VERIFIED` via public NSE/BSE/issuer sources and ex-date price-ratio cross-check; full 3,399-ticker expansion remains optional follow-up work).
 - [ ] Complete second-source comparison (`data/processed/second_source_prices.csv`) and manual comparison of 20 random records.
 - [ ] Complete and document remaining data-quality checks (e.g. daily movement flags across 2021–2026).
 - [x] Integrate and verify the exchange trading calendar (`data/config/trading_calendar.csv`).

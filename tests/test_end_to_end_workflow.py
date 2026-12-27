@@ -29,6 +29,16 @@ class TestEndToEndWorkflow(unittest.TestCase):
         self.assertEqual(cpp_res["TICKER"], "RELIANCE")
         self.assertGreater(float(cpp_res["FINAL_EQUITY"]), 100000.0)
 
+    def test_multi_ticker_workflow_cli(self):
+        from research.run_workflow import execute_workflow
+
+        csv_path = "data/processed/prices_20240701_20240708.csv"
+        for ticker in ("RELIANCE", "HDFCBANK", "TCS"):
+            out = execute_workflow(csv_path, ticker, strategy="sma", initial_cash=100000.0)
+            self.assertEqual(out["ticker"], ticker)
+            self.assertEqual(out["bars"], 6)
+            self.assertEqual(out["cpp_backtester"]["TICKER"], ticker)
+
 
 if __name__ == "__main__":
     unittest.main()
