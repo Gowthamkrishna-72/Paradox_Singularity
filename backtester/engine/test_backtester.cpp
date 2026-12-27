@@ -51,12 +51,38 @@ static void testCsvIntegration() {
     auto m = bt.run(bars, StrategyType::BUY_AND_HOLD);
     assert(m.ticker == "RELIANCE");
     assert(m.equity_curve.size() == 6);
+    assert(m.realized_pnl == 0.0);
+    assert(std::abs((m.realized_pnl + m.unrealized_pnl) - (m.final_equity - m.initial_cash)) < 1e-6);
+}
+
+static void testNoLookAheadBias() {
+    std::vector<Bar> barsA;
+    for (int i = 0; i < 25; ++i) {
+        double px = 100.0 + (i % 5);
+        barsA.push_back({"2024-02-" + std::to_string(1 + i), "LKA", px, px + 1, px - 1, px, 1000});
+    }
+    auto barsB = barsA;
+    // Perturb the last 5 future bars drastically
+    for (int i = 20; i < 25; ++i) {
+        barsB[i].open *= 3.0;
+        barsB[i].close *= 3.0;
+    }
+    BacktestConfig cfg;
+    cfg.short_window = 3;
+    cfg.long_window = 6;
+    Backtester bt(cfg);
+    auto resA = bt.run(barsA, StrategyType::SMA_CROSSOVER);
+    auto resB = bt.run(barsB, StrategyType::SMA_CROSSOVER);
+    for (std::size_t i = 0; i < 20; ++i) {
+        assert(std::abs(resA.equity_curve[i].equity - resB.equity_curve[i].equity) < 1e-9);
+    }
 }
 
 int main() {
     testBuyAndHoldWithFees();
     testSmaCrossoverAndDrawdown();
     testCsvIntegration();
-    std::cout << "BACKTESTER ENGINE TESTS: ALL PASSED (3 suites)\n";
+    testNoLookAheadBias();
+    std::cout << "BACKTESTER ENGINE TESTS: ALL PASSED (4 suites)\n";
     return 0;
 }

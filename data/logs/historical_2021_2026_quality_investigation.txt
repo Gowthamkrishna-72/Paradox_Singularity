@@ -1,0 +1,33 @@
+SINGULARITY 2021-2026 QUALITY FLAGS INVESTIGATION
+==================================================
+Total flags analyzed: 2179
+Raw corporate-action (symbol, ex_date) index size: 494
+
+Breakdown by category:
+  - MULTI_SESSION_TRADING_GAP: 1366
+  - CORPORATE_ACTION_EX_DATE: 396
+  - EXACT_20PCT_CIRCUIT_MOVE: 272
+  - SINGLE_SESSION_DROP_GT_20PCT: 119
+  - SINGLE_SESSION_GAIN_GT_20PCT: 26
+
+Sample flags per category (up to 3):
+  [CORPORATE_ACTION_EX_DATE]
+    * 2024-10-25 SUKHJITS -52.58% (gap=1)
+    * 2024-09-11 ANDHRAPAP -81.17% (gap=1)
+    * 2026-05-05 AVROIND -90.53% (gap=1)
+  [EXACT_20PCT_CIRCUIT_MOVE]
+    * 2023-10-10 NKIND 20.00% (gap=1)
+    * 2023-05-05 RANEENGINE 20.00% (gap=1)
+    * 2024-01-10 NETWORK18 20.00% (gap=1)
+  [MULTI_SESSION_TRADING_GAP]
+    * 2024-04-23 NKIND -27.20% (gap=126)
+    * 2025-03-25 NKIND -31.44% (gap=65)
+    * 2023-10-30 MAANALU -60.95% (gap=97)
+  [SINGLE_SESSION_DROP_GT_20PCT]
+    * 2023-10-20 HDFCNIF100 -90.04% (gap=1)
+    * 2026-02-18 SADHNANIQ -70.41% (gap=1)
+    * 2026-03-20 MAHAPEXLTD -55.52% (gap=1)
+  [SINGLE_SESSION_GAIN_GT_20PCT]
+    * 2024-05-21 WHEELS 20.35% (gap=1)
+    * 2023-11-13 CREST 25.41% (gap=1)
+    * 2024-03-04 GULFPETRO 23.96% (gap=1)

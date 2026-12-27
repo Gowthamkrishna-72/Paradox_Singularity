@@ -207,10 +207,19 @@ public:
 
     bool hasBestBid() const { return !buyBook_.empty(); }
     bool hasBestAsk() const { return !sellBook_.empty(); }
+    bool isCrossed() const { return hasBestBid() && hasBestAsk() && bestBid() >= bestAsk(); }
     double bestBid() const { return buyBook_.empty() ? 0.0 : buyBook_.begin()->first; }
     double bestAsk() const { return sellBook_.empty() ? 0.0 : sellBook_.begin()->first; }
     std::size_t activeOrderCount() const { return activeOrders_.size(); }
     const std::vector<Trade> &tradeHistory() const { return tradeHistory_; }
+    void clear() {
+        buyBook_.clear();
+        sellBook_.clear();
+        activeOrders_.clear();
+        seenOrderIds_.clear();
+        tradeHistory_.clear();
+        nextTradeId_ = 1;
+    }
 
     std::vector<PriceLevel> bidDepth() const {
         std::vector<PriceLevel> levels;

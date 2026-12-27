@@ -70,10 +70,42 @@ static void testCancelModifyAndRejections() {
     assert(book.activeOrderCount() == 0);
 }
 
+static void testStressAndInvariants() {
+    OrderBook book;
+    for (int64_t i = 1; i <= 5000; ++i) {
+        Side side = (i % 2 == 0) ? Side::BUY : Side::SELL;
+        OrderType type = (i % 17 == 0) ? OrderType::MARKET : OrderType::LIMIT;
+        double px = 100.0 + static_cast<double>((i * 7) % 15) * 0.5;
+        int64_t qty = 1 + (i % 20);
+        book.submitOrder(i, side, type, px, qty);
+
+        if (i % 5 == 0 && i > 10) {
+            book.cancelOrder(i - 4);
+        }
+        if (i % 11 == 0 && i > 20) {
+            book.modifyOrder(i - 2, px + 0.5, 3);
+        }
+
+        assert(!book.isCrossed());
+        std::size_t depthCount = 0;
+        for (const auto &lvl : book.bidDepth()) {
+            assert(lvl.total_quantity > 0);
+            depthCount += lvl.order_count;
+        }
+        for (const auto &lvl : book.askDepth()) {
+            assert(lvl.total_quantity > 0);
+            depthCount += lvl.order_count;
+        }
+        assert(depthCount == book.activeOrderCount());
+    }
+    assert(!book.tradeHistory().empty());
+}
+
 int main() {
     testLimitFifoAndPartialFill();
     testMarketOrderAndCancel();
     testCancelModifyAndRejections();
-    std::cout << "EXCHANGE ENGINE TESTS: ALL PASSED (3 suites)\n";
+    testStressAndInvariants();
+    std::cout << "EXCHANGE ENGINE TESTS: ALL PASSED (4 suites)\n";
     return 0;
 }

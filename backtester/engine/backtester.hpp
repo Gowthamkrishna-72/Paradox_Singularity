@@ -51,6 +51,8 @@ struct BacktestMetrics {
     std::size_t bars_processed = 0;
     double initial_cash = 0.0;
     double final_equity = 0.0;
+    double realized_pnl = 0.0;
+    double unrealized_pnl = 0.0;
     double total_return_pct = 0.0;
     double max_drawdown_pct = 0.0;
     double sharpe_ratio = 0.0;
@@ -170,6 +172,7 @@ public:
         double cash = cfg_.initial_cash;
         int64_t shares = 0;
         double entryPrice = 0.0;
+        double entryFee = 0.0;
         double peakEquity = cfg_.initial_cash;
         double maxDrawdown = 0.0;
 
@@ -186,6 +189,7 @@ public:
             cash -= (notional + fee);
             shares += qty;
             entryPrice = fillPrice;
+            entryFee = fee;
             metrics.trades.push_back({date, "BUY", qty, fillPrice, fee, cash});
         };
 
@@ -195,12 +199,16 @@ public:
             double notional = shares * fillPrice;
             double fee = notional * cfg_.fee_rate;
             cash += (notional - fee);
+            double tradePnl = (fillPrice - entryPrice) * shares - entryFee - fee;
+            metrics.realized_pnl += tradePnl;
             metrics.total_round_trips++;
-            if (fillPrice > entryPrice) {
+            if (tradePnl > 0.0) {
                 metrics.winning_round_trips++;
             }
             metrics.trades.push_back({date, "SELL", shares, fillPrice, fee, cash});
             shares = 0;
+            entryPrice = 0.0;
+            entryFee = 0.0;
         };
 
         for (std::size_t i = 0; i < bars.size(); ++i) {
@@ -254,6 +262,9 @@ public:
         }
 
         metrics.final_equity = prevEquity;
+        metrics.unrealized_pnl = (shares > 0)
+            ? ((bars.back().close - entryPrice) * shares - entryFee)
+            : 0.0;
         metrics.total_return_pct = ((metrics.final_equity - cfg_.initial_cash) / cfg_.initial_cash) * 100.0;
         metrics.max_drawdown_pct = maxDrawdown;
         metrics.total_trades = metrics.trades.size();
