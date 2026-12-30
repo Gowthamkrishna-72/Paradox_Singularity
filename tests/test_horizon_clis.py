@@ -140,6 +140,54 @@ class TestHorizonContract1Clis(unittest.TestCase):
             # Day 4 sells 10 shares -> fee 1.00 -> eq 998.00
             self.assertAlmostEqual(float(rows[3]["equity"]), 998.00, places=4)
 
+    def test_backtest_bt12_weight_before_first_trading_day(self):
+        """R9: a weight dated before the first trading day executes at the first trading open."""
+        with tempfile.TemporaryDirectory() as tmp:
+            prices = Path(tmp) / "prices.csv"
+            weights = Path(tmp) / "weights.csv"
+            out = Path(tmp) / "equity.csv"
+
+            with prices.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "ticker", "open", "high", "low", "close", "volume"])
+                w.writerow(["2024-01-02", "AAA", "100", "100", "100", "110", "1000"])
+
+            with weights.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "ticker", "weight"])
+                w.writerow(["2024-01-01", "AAA", "1.0"])
+
+            run_backtest(prices, weights, initial_cash=1000.0, cost_rate=0.001, out_path=out)
+            with out.open("r", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            # Buy 10 at 100 (fee 1.00), close at 110 -> 1100 - 1 = 1099.00
+            self.assertAlmostEqual(float(rows[0]["equity"]), 1099.00, places=4)
+
+    def test_backtest_bt09_missing_bar_last_close_marking(self):
+        """R7: held ticker missing on a day is skipped and marked at last close."""
+        with tempfile.TemporaryDirectory() as tmp:
+            prices = Path(tmp) / "prices.csv"
+            weights = Path(tmp) / "weights.csv"
+            out = Path(tmp) / "equity.csv"
+
+            with prices.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "ticker", "open", "high", "low", "close", "volume"])
+                w.writerow(["2024-01-01", "AAA", "100", "100", "100", "100", "1000"])
+                w.writerow(["2024-01-02", "AAA", "100", "100", "100", "100", "1000"])
+                w.writerow(["2024-01-03", "BBB", "50", "50", "50", "50", "1000"])  # AAA missing!
+
+            with weights.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "ticker", "weight"])
+                w.writerow(["2024-01-01", "AAA", "1.0"])
+
+            run_backtest(prices, weights, initial_cash=1000.0, cost_rate=0.001, out_path=out)
+            with out.open("r", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertAlmostEqual(float(rows[1]["equity"]), 999.00, places=4)
+            self.assertAlmostEqual(float(rows[2]["equity"]), 999.00, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

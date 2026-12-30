@@ -21,9 +21,25 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+
+def _parse_positive_float(raw: Optional[str]) -> Optional[float]:
+    if raw is None:
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    try:
+        val = float(s)
+    except ValueError:
+        return None
+    if not math.isfinite(val) or val <= 0.0:
+        return None
+    return val
 
 
 def _parse_cost_rate(raw_cost: float) -> float:
@@ -43,8 +59,8 @@ def run_backtest(
         raise ValueError("initial cash must be positive")
     cost_rate = _parse_cost_rate(cost_rate)
 
-    # date -> ticker -> (open, close)
-    prices_by_date: Dict[str, Dict[str, Tuple[float, float]]] = defaultdict(dict)
+    # date -> ticker -> (open, close); None if missing/non-positive
+    prices_by_date: Dict[str, Dict[str, Tuple[Optional[float], Optional[float]]]] = defaultdict(dict)
     with prices_path.open("r", encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh)
         for row in reader:
@@ -52,8 +68,8 @@ def run_backtest(
             ticker = (row.get("ticker") or "").strip()
             if not date or not ticker:
                 continue
-            open_px = float(row["open"])
-            close_px = float(row["close"])
+            open_px = _parse_positive_float(row.get("open"))
+            close_px = _parse_positive_float(row.get("close"))
             prices_by_date[date][ticker] = (open_px, close_px)
 
     # date -> ticker -> weight (preserve rebalance dates even if all weights are 0)
@@ -89,13 +105,23 @@ def run_backtest(
         for date in trading_dates:
             day_prices = prices_by_date[date]
 
+            # Step 0: Collect any weight updates strictly earlier than today (R9: next trading open).
+            latest_for_today: Optional[Dict[str, float]] = None
+            while w_idx < len(weight_dates) and weight_dates[w_idx] < date:
+                latest_for_today = weights_by_date[weight_dates[w_idx]]
+                w_idx += 1
+            if latest_for_today is not None:
+                pending_weights = latest_for_today
+
             # Step 1: Execute any pending rebalance decided on an earlier date (< date).
             if pending_weights is not None:
                 open_equity = cash
                 for ticker, qty in shares.items():
                     if abs(qty) <= 0.0:
                         continue
-                    px = day_prices[ticker][0] if ticker in day_prices else last_close.get(ticker, 0.0)
+                    bar = day_prices.get(ticker)
+                    bar_open = bar[0] if bar is not None else None
+                    px = bar_open if bar_open is not None else last_close.get(ticker, 0.0)
                     open_equity += qty * px
 
                 # Consider both currently held tickers (omitted -> sell to 0)
@@ -104,11 +130,10 @@ def run_backtest(
                 deltas: List[Tuple[str, float, float]] = []
 
                 for ticker in all_tickers:
-                    if ticker not in day_prices:
-                        # R7: no bar today -> skip trade, keep position marked at last close.
-                        continue
-                    open_px = day_prices[ticker][0]
-                    if open_px <= 0.0:
+                    bar = day_prices.get(ticker)
+                    open_px = bar[0] if bar is not None else None
+                    if open_px is None:
+                        # R7: no valid bar/open today -> skip trade, keep position marked at last close.
                         continue
                     target_w = pending_weights.get(ticker, 0.0)
                     target_qty = (open_equity * target_w) / open_px if target_w != 0.0 else 0.0
@@ -138,9 +163,10 @@ def run_backtest(
 
                 pending_weights = None
 
-            # Step 2: Update last close and mark portfolio equity at today's close.
+            # Step 2: Update last close (when valid) and mark portfolio equity at today's close.
             for ticker, (_, close_px) in day_prices.items():
-                last_close[ticker] = close_px
+                if close_px is not None:
+                    last_close[ticker] = close_px
 
             close_equity = cash
             for ticker, qty in shares.items():
@@ -149,14 +175,6 @@ def run_backtest(
 
             writer.writerow([date, f"{close_equity:.6f}"])
             days_written += 1
-
-            # Step 3: Collect any weight updates dated <= today for the next trading day's open.
-            latest_for_next: Optional[Dict[str, float]] = None
-            while w_idx < len(weight_dates) and weight_dates[w_idx] <= date:
-                latest_for_next = weights_by_date[weight_dates[w_idx]]
-                w_idx += 1
-            if latest_for_next is not None:
-                pending_weights = latest_for_next
 
     return days_written
 
