@@ -2,7 +2,13 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
+
+# Allow running directly as `python research/run_workflow.py` without PYTHONPATH.
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 from bots.risk_manager import RiskLimits
 from bots.strategy_bots import MeanReversionBot, SimulationRunner, SmaCrossoverBot
@@ -32,7 +38,10 @@ def execute_workflow(csv_path: str, ticker: str, strategy: str = "sma", initial_
     eval_metrics = evaluate_equity_curve(sim.equity_curve) if len(sim.equity_curve) >= 2 else None
 
     cpp_summary = {}
-    if Path("backtester/engine/backtester_cli.exe").exists():
+    if (
+        Path("backtester/engine/backtester_cli").exists()
+        or Path("backtester/engine/backtester_cli.exe").exists()
+    ):
         cpp_summary = run_cpp_backtester(csv_path, ticker, strategy=strategy, initial_cash=initial_cash)
 
     return {

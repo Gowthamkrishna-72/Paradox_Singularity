@@ -1,127 +1,127 @@
-# Week 1 – Exchange Order Book / Matching Engine
+# Week 1 - Exchange Order Book / Matching Engine
 
 ## 1. Overview
 
-This project implements a basic Exchange Order Book and Matching Engine using C++.
+This project implements a basic exchange order book and matching engine using C++17.
 
-The matching engine processes BUY and SELL orders, matches compatible orders, handles partial executions, supports order cancellation, and maintains the remaining orders in the order book.
+It supports limit orders, market orders, price-time priority, partial fills, cancellations, market-order expiration and rejection of invalid requests.
 
 ## 2. Project Structure
 
-- `book.cpp` – C++ implementation of the matching engine.
-- `orders.txt` – Input file containing exchange orders.
-- `expected.txt` – Expected program output.
-- `actual.txt` – Actual program output.
-- `DESIGN.md` – Design and implementation details.
-- `worksheet.csv` – Test and validation worksheet.
-- `VALIDATION.md` – Validation results.
-- `tests/` – Contains individual test cases.
+- book.cpp - Matching-engine implementation.
+- book.exe - Compiled Windows executable.
+- orders.txt - Main input scenario.
+- expected.txt - Official expected output.
+- actual.txt - Captured program output.
+- DESIGN.md - Architecture and matching rules.
+- worksheet.csv - Ten-order walkthrough.
+- VALIDATION.md - Test results.
+- tests/ - Seven independent test scenarios.
 
-## 3. Order Input Format
+## 3. Input Format
 
-Orders are provided through a text file.
+### Limit order
 
-### BUY and SELL format
+L id side price quantity
 
-TYPE ORDER_ID PRICE QUANTITY
+Examples:
 
-Example:
+L A S 102 4
+L D B 99 6
 
-```text
-BUY 1 100 10
-SELL 2 95 5
-```
+B represents Buy and S represents Sell.
 
-### CANCEL format
+### Market order
 
-```text
-CANCEL ORDER_ID
-```
+M id side 0 quantity
 
 Example:
 
-```text
-CANCEL 1
-```
+M F B 0 6
 
-## 4. Matching Rules
-
-The matching engine follows these rules:
-
-### Price Priority
-
-- BUY orders with higher prices receive priority.
-- SELL orders with lower prices receive priority.
-
-### Time Priority (FIFO)
-
-When multiple orders have the same price, the earliest order is matched first.
-
-### Matching Conditions
-
-- A BUY order matches when its price is greater than or equal to the best SELL price.
-- A SELL order matches when its price is less than or equal to the best BUY price.
-
-### Partial Execution
-
-If an order cannot be completely filled, its remaining quantity stays in the order book.
+The price field is a placeholder and is not used as an execution price.
 
 ### Cancellation
 
-Orders can be cancelled using their unique order IDs, provided they are still present in the order book.
+X id
 
-## 5. Data Structures Used
+Example:
 
-- `map` – Maintains price levels in priority order.
-- `deque` – Maintains FIFO order within each price level.
-- `struct Order` – Stores order information.
+X C
 
-## 6. Compilation
+## 4. Matching Rules
 
-Compile using:
+### Price priority
 
-```bash
-g++ -std=c++17 -Wall -Wextra book.cpp -o exchange
-```
+- Buy orders match the lowest available compatible sell price.
+- Sell orders match the highest available compatible buy price.
 
-## 7. Execution
+### Time priority
 
-On Windows PowerShell:
+Orders at the same price are matched in arrival order.
 
-```powershell
-.\exchange.exe
-```
+### Execution price
 
-The program reads orders from `orders.txt`, processes matching and cancellation commands, and displays the remaining order book.
+The trade executes at the resting order's price.
 
-## 8. Test Cases
+### Partial fills
 
-The following test cases are included:
+The smaller of incoming and resting quantities is executed.
 
-1. `empty` – Tests an empty order book.
-2. `no_cross` – Tests orders that cannot be matched.
-3. `fifo` – Tests first-in-first-out priority.
-4. `levels` – Tests multiple price levels.
-5. `cancel` – Tests order cancellation.
-6. `sweep` – Tests matching across multiple price levels.
-7. `my_test` – Tests custom order scenarios.
+A partially filled resting order retains its original queue position.
 
-## 9. Current Implementation Status
+### Market orders
 
-- [x] BUY order processing.
-- [x] SELL order processing.
-- [x] Price priority.
-- [x] FIFO time priority.
-- [x] Partial order matching.
-- [x] Multiple price levels.
-- [x] Sweep matching.
-- [x] Order cancellation.
-- [x] Input validation for basic order fields.
+Any unfilled market-order quantity expires. It never rests in the book.
 
-## 10. Conclusion
+### Cancellation
 
-The Week 1 Exchange Order Book project demonstrates the fundamental concepts of an electronic exchange matching engine using C++.
+Only the remaining quantity of an active order can be cancelled.
 
-It implements price-time priority, order matching, partial execution, cancellation, and order book management.
+Unknown, filled or previously cancelled IDs are rejected. Previously used IDs cannot be reused.
 
-This is an educational implementation and can be extended with additional exchange features in future development.
+## 5. Compilation
+
+From the Week1 directory:
+
+g++ -std=c++17 -O2 -Wall -Wextra book.cpp -o book.exe
+
+## 6. Execution
+
+Run from the directory containing orders.txt:
+
+.\book.exe
+
+The executable reads orders.txt from its current working directory.
+
+## 7. Automated Tests
+
+Seven independent test scenarios are included:
+
+1. empty - Market order against an empty book.
+2. no_cross - Non-crossing limit orders.
+3. fifo - FIFO priority at the same price.
+4. levels - Matching across price levels.
+5. cancel - Cancellation, duplicate cancellation and ID reuse.
+6. sweep - Market order matching across multiple levels.
+7. my_test - Market sell against an empty bid side.
+
+Each test directory contains orders.txt, expected.txt and actual.txt.
+
+## 8. Implementation Status
+
+- [x] Limit orders
+- [x] Market orders
+- [x] Price priority
+- [x] FIFO time priority
+- [x] Partial execution
+- [x] Multiple price levels
+- [x] Market-order expiration
+- [x] Cancellation
+- [x] Rejection of invalid requests
+- [x] Global order-ID uniqueness
+- [x] Seven functional test scenarios
+
+## 9. Scope
+
+This is an educational Week 1 matching-engine implementation. It is not a production exchange or the Week 2 network protocol.

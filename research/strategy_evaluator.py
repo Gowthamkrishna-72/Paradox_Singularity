@@ -57,15 +57,25 @@ def evaluate_equity_curve(equity_curve: List[float], trading_days_per_year: int 
     )
 
 
+def _default_cpp_cli_path() -> Path:
+    for candidate in (
+        Path("backtester/engine/backtester_cli"),
+        Path("backtester/engine/backtester_cli.exe"),
+    ):
+        if candidate.exists():
+            return candidate
+    return Path("backtester/engine/backtester_cli.exe")
+
+
 def run_cpp_backtester(
     csv_path: str | Path,
     ticker: str,
     strategy: str = "sma",
     initial_cash: float = 100000.0,
-    cli_path: str | Path = "backtester/engine/backtester_cli.exe",
+    cli_path: str | Path | None = None,
 ) -> Dict[str, str]:
     """Invoke the compiled C++ backtester_cli executable and parse key=value output."""
-    exe = Path(cli_path)
+    exe = Path(cli_path) if cli_path is not None else _default_cpp_cli_path()
     if not exe.exists():
         raise FileNotFoundError(f"Backtester CLI not found: {exe}")
 

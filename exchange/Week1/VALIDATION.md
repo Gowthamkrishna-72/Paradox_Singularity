@@ -1,108 +1,92 @@
-# Exchange Week 1 – Validation Report
+# Exchange Week 1 - Validation Report
 
 ## 1. Objective
 
-The objective of validation is to verify that the Exchange Week 1 order book and matching engine correctly process BUY and SELL orders, execute trades according to price-time priority, support order cancellation, and maintain the correct remaining order book.
+Verify that the matching engine processes limit and market orders according to price-time priority, supports partial fills and cancellations, and maintains the correct remaining order book.
 
 ## 2. Validation Environment
 
-- **Language:** C++
-- **Standard:** C++17
-- **Compiler:** g++
-- **Module:** Exchange – Week 1
-- **Validation Type:** Functional Testing
+- Language: C++
+- Standard: C++17
+- Compiler: g++
+- Module: Exchange Week 1
+- Platform: Windows
+- Validation type: Functional testing
 
-## 3. Test Cases and Results
+## 3. Main Official Example
 
-| Test ID | Test Name | Validation Objective | Status |
-|---|---|---|---|
-| TC01 | Empty | Verify behaviour with no orders | PASSED |
-| TC02 | No Cross | Verify unmatched orders remain in the book | PASSED |
-| TC03 | FIFO | Verify FIFO priority for orders at the same price | PASSED |
-| TC04 | Price Levels | Verify price priority across multiple price levels | PASSED |
-| TC05 | Cancellation | Verify cancellation of an existing order | PASSED |
-| TC06 | Sweep | Verify matching across multiple price levels | PASSED |
-| TC07 | Custom | Verify successful and unsuccessful cancellation scenarios | PASSED |
+The main input scenario in orders.txt was executed.
 
-## 4. Validation Details
+The observed output matched the official expected output from the Week 1 Guide 02 example.
 
-### TC01 – Empty Order Book
-- Tested with an empty input file.
-- Verified that the program displays empty BUY and SELL order books.
-- Result: PASSED.
+Expected and observed output:
 
-### TC02 – No Crossing Orders
-- Tested with BUY and SELL orders that do not satisfy matching conditions.
-- Verified that all orders remain unmatched in the order book.
-- Result: PASSED.
+REST A 102 4
+REST B 101 3
+REST C 101 5
+REST D 99 6
+FILL E B 101 3
+FILL E C 101 3
+CANCEL C 2
+FILL F A 102 4
+EXPIRE F 2
+REST G 99 2
+FILL H D 99 6
+FILL H G 99 1
+REJECT D
+OPEN G B 99 1
 
-### TC03 – FIFO Matching
-- Submitted multiple BUY orders at the same price.
-- Submitted a SELL order that matched both BUY orders.
-- Verified that the earlier BUY order was matched first.
-- Result: PASSED.
+Main example: PASS.
 
-### TC04 – Price Priority
-- Submitted BUY orders at different price levels.
-- Introduced a SELL order that crossed multiple BUY price levels.
-- Verified that the highest-priced BUY order was matched first.
-- Result: PASSED.
+## 4. Functional Test Results
 
-### TC05 – Order Cancellation
-- Submitted multiple orders.
-- Cancelled an existing order using its order ID.
-- Verified that the specified order was removed while other orders remained unaffected.
-- Result: PASSED.
+All seven test folders were executed using the compiled book.exe.
 
-### TC06 – Sweep Matching
-- Submitted multiple SELL orders at different price levels.
-- Introduced a BUY order with sufficient price and quantity to match across multiple levels.
-- Verified that matching occurred in the correct price priority.
-- Result: PASSED.
+| Test | Scenario | Result |
+|---|---|---|
+| TC01 | Empty | PASS |
+| TC02 | No crossing | PASS |
+| TC03 | FIFO | PASS |
+| TC04 | Price levels | PASS |
+| TC05 | Cancellation | PASS |
+| TC06 | Market sweep | PASS |
+| TC07 | Custom market sell | PASS |
 
-### TC07 – Custom Cancellation Test
-- Submitted BUY and SELL orders.
-- Attempted to cancel an existing order.
-- Attempted to cancel a non-existing order.
-- Verified successful cancellation and appropriate failure handling.
-- Result: PASSED.
+## 5. Behaviour Verified
 
-## 5. Matching Engine Validation
+- Limit orders rest when they cannot be fully matched.
+- Market orders match available opposite-side liquidity.
+- Unfilled market-order quantities expire.
+- Better prices receive priority.
+- Equal-price orders follow FIFO.
+- Partial fills update remaining quantities.
+- Trade prices use the resting order's price.
+- Cancellation removes remaining quantity.
+- Invalid cancellation requests are rejected.
+- Previously used order IDs cannot be reused.
+- OPEN records report remaining orders in arrival order.
 
-The following behaviours were verified:
-
-- BUY orders are matched against the lowest available SELL price.
-- SELL orders are matched against the highest available BUY price.
-- Matching occurs only when BUY price is greater than or equal to SELL price.
-- FIFO priority is maintained for orders at the same price level.
-- Partial order execution is supported.
-- Remaining quantities are maintained correctly.
-- Orders can be cancelled using their order IDs.
-- The order book displays remaining BUY and SELL orders correctly.
-
-## 6. Data Structure Validation
-
-The implementation uses:
-
-- `std::map` to maintain price-level ordering.
-- `std::deque` to maintain FIFO order within each price level.
-
-These structures support price-time priority matching and efficient access to the best available price levels.
-
-## 7. Final Validation Summary
+## 6. Test Summary
 
 | Metric | Result |
-|---|---|
-| Total Test Cases | 7 |
+|---|---:|
+| Test scenarios | 7 |
 | Passed | 7 |
 | Failed | 0 |
 | Pending | 0 |
-| Overall Status | PASSED |
 
-## 8. Conclusion
+Functional test result: PASS.
 
-The Exchange Week 1 order book and matching engine successfully passed all seven defined test cases.
+## 7. Limitations
 
-The implementation demonstrates correct price-time priority matching, FIFO execution, partial fills, order cancellation, and order book maintenance for the tested scenarios.
+This validation covers the seven supplied functional scenarios and the official main example.
 
-**Final Status: WEEK 1 VALIDATION COMPLETED.**
+It does not establish production readiness, concurrency safety, persistence, network-protocol compliance or performance under exchange-scale workloads.
+
+## 8. Validator Sign-off
+
+Validator name: ______________________
+
+Date: _______________________________
+
+Signature: ___________________________

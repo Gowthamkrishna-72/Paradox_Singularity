@@ -1,13 +1,3 @@
-New BUY order: ID 1, Price 100, Quantity 10
-
-New SELL order: ID 2, Price 110, Quantity 5
-CANCELLED: BUY ID 1
-CANCEL FAILED: Order ID 99 not found
-
-========== ORDER BOOK ==========
-
-BUY ORDERS:
-
-SELL ORDERS:
-ID: 2 Price: 110 Quantity: 5
-================================
+REST A 105 2
+EXPIRE B 3
+OPEN A S 105 2

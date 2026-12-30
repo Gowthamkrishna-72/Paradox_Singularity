@@ -1,220 +1,181 @@
-
 #include <iostream>
 #include <fstream>
 #include <sstream>
 #include <string>
-#include <map>
-#include <deque>
+#include <list>
+#include <set>
 #include <algorithm>
 
 using namespace std;
 
 struct Order {
-    int id;
-    string type;
+    string id;
+    char side;
     int price;
     int quantity;
 };
 
 class OrderBook {
-
 private:
-
-    // Highest buy price gets priority.
-    // FIFO is maintained using deque.
-    map<int, deque<Order>, greater<int>> buyOrders;
-
-    // Lowest sell price gets priority.
-    // FIFO is maintained using deque.
-    map<int, deque<Order>> sellOrders;
+    list<Order> orders;
+    set<string> usedIds;
 
 public:
 
-    // Add a new BUY or SELL order.
-    void addOrder(Order order) {
+    void processLimit(const string& id, char side,
+                      int price, int quantity) {
 
-        if (order.type == "BUY") {
-
-            cout << "\nNew BUY order: ID " << order.id
-                 << ", Price " << order.price
-                 << ", Quantity " << order.quantity << endl;
-
-            matchBuyOrder(order);
+        if (usedIds.count(id)) {
+            cout << "REJECT " << id << '\n';
+            return;
         }
 
-        else if (order.type == "SELL") {
+        usedIds.insert(id);
 
-            cout << "\nNew SELL order: ID " << order.id
-                 << ", Price " << order.price
-                 << ", Quantity " << order.quantity << endl;
+        int remaining = quantity;
 
-            matchSellOrder(order);
-        }
-    }
+        while (remaining > 0) {
 
-    // Match an incoming BUY order against SELL orders.
-    void matchBuyOrder(Order &buy) {
-
-        while (buy.quantity > 0 && !sellOrders.empty()) {
-
-            auto bestSell = sellOrders.begin();
-
-            if (buy.price < bestSell->first)
-                break;
-
-            Order &sell = bestSell->second.front();
-
-            int tradedQuantity =
-                min(buy.quantity, sell.quantity);
-
-            cout << "TRADE: BUY ID " << buy.id
-                 << " matched with SELL ID " << sell.id
-                 << " | Price: " << sell.price
-                 << " | Quantity: " << tradedQuantity << endl;
-
-            buy.quantity -= tradedQuantity;
-            sell.quantity -= tradedQuantity;
-
-            if (sell.quantity == 0) {
-
-                bestSell->second.pop_front();
-
-                if (bestSell->second.empty())
-                    sellOrders.erase(bestSell);
-            }
-        }
-
-        // Store any unfilled BUY quantity.
-        if (buy.quantity > 0) {
-            buyOrders[buy.price].push_back(buy);
-        }
-    }
-
-    // Match an incoming SELL order against BUY orders.
-    void matchSellOrder(Order &sell) {
-
-        while (sell.quantity > 0 && !buyOrders.empty()) {
-
-            auto bestBuy = buyOrders.begin();
-
-            if (sell.price > bestBuy->first)
-                break;
-
-            Order &buy = bestBuy->second.front();
-
-            int tradedQuantity =
-                min(sell.quantity, buy.quantity);
-
-            cout << "TRADE: SELL ID " << sell.id
-                 << " matched with BUY ID " << buy.id
-                 << " | Price: " << buy.price
-                 << " | Quantity: " << tradedQuantity << endl;
-
-            sell.quantity -= tradedQuantity;
-            buy.quantity -= tradedQuantity;
-
-            if (buy.quantity == 0) {
-
-                bestBuy->second.pop_front();
-
-                if (bestBuy->second.empty())
-                    buyOrders.erase(bestBuy);
-            }
-        }
-
-        // Store any unfilled SELL quantity.
-        if (sell.quantity > 0) {
-            sellOrders[sell.price].push_back(sell);
-        }
-    }
-
-    // Cancel an existing order using its ID.
-    void cancelOrder(int id) {
-
-        // Search BUY orders.
-        for (auto level = buyOrders.begin();
-             level != buyOrders.end(); ++level) {
-
-            auto &orders = level->second;
+            auto best = orders.end();
 
             for (auto it = orders.begin();
                  it != orders.end(); ++it) {
 
-                if (it->id == id) {
+                if (it->side == side)
+                    continue;
 
-                    orders.erase(it);
+                bool betterPrice = false;
 
-                    cout << "CANCELLED: BUY ID "
-                         << id << endl;
-
-                    if (orders.empty())
-                        buyOrders.erase(level);
-
-                    return;
+                if (best == orders.end()) {
+                    betterPrice = true;
                 }
+                else if (side == 'B') {
+                    betterPrice = it->price < best->price;
+                }
+                else {
+                    betterPrice = it->price > best->price;
+                }
+
+                if (betterPrice)
+                    best = it;
             }
+
+            if (best == orders.end())
+                break;
+
+            bool crosses =
+                side == 'B'
+                ? price >= best->price
+                : price <= best->price;
+
+            if (!crosses)
+                break;
+
+            int traded = min(remaining, best->quantity);
+
+            cout << "FILL " << id << " " << best->id
+                 << " " << best->price
+                 << " " << traded << '\n';
+
+            remaining -= traded;
+            best->quantity -= traded;
+
+            if (best->quantity == 0)
+                orders.erase(best);
         }
 
-        // Search SELL orders.
-        for (auto level = sellOrders.begin();
-             level != sellOrders.end(); ++level) {
+        if (remaining > 0) {
+            orders.push_back({id, side, price, remaining});
+            cout << "REST " << id << " " << price
+                 << " " << remaining << '\n';
+        }
+    }
 
-            auto &orders = level->second;
+    void processMarket(const string& id, char side,
+                       int quantity) {
+
+        if (usedIds.count(id)) {
+            cout << "REJECT " << id << '\n';
+            return;
+        }
+
+        usedIds.insert(id);
+
+        int remaining = quantity;
+
+        while (remaining > 0) {
+
+            auto best = orders.end();
 
             for (auto it = orders.begin();
                  it != orders.end(); ++it) {
 
-                if (it->id == id) {
+                if (it->side == side)
+                    continue;
 
-                    orders.erase(it);
+                bool betterPrice = false;
 
-                    cout << "CANCELLED: SELL ID "
-                         << id << endl;
-
-                    if (orders.empty())
-                        sellOrders.erase(level);
-
-                    return;
+                if (best == orders.end()) {
+                    betterPrice = true;
                 }
+                else if (side == 'B') {
+                    betterPrice = it->price < best->price;
+                }
+                else {
+                    betterPrice = it->price > best->price;
+                }
+
+                if (betterPrice)
+                    best = it;
             }
+
+            if (best == orders.end())
+                break;
+
+            int traded = min(remaining, best->quantity);
+
+            cout << "FILL " << id << " " << best->id
+                 << " " << best->price
+                 << " " << traded << '\n';
+
+            remaining -= traded;
+            best->quantity -= traded;
+
+            if (best->quantity == 0)
+                orders.erase(best);
         }
 
-        cout << "CANCEL FAILED: Order ID "
-             << id << " not found" << endl;
+        if (remaining > 0)
+            cout << "EXPIRE " << id << " "
+                 << remaining << '\n';
     }
 
-    // Display all remaining orders.
-    void displayOrderBook() {
+    void cancel(const string& id) {
 
-        cout << "\n========== ORDER BOOK ==========\n";
+        for (auto it = orders.begin();
+             it != orders.end(); ++it) {
 
-        cout << "\nBUY ORDERS:\n";
+            if (it->id == id) {
 
-        for (auto &level : buyOrders) {
+                cout << "CANCEL " << id
+                     << " " << it->quantity << '\n';
 
-            for (auto &order : level.second) {
-
-                cout << "ID: " << order.id
-                     << " Price: " << order.price
-                     << " Quantity: " << order.quantity
-                     << endl;
+                orders.erase(it);
+                return;
             }
         }
 
-        cout << "\nSELL ORDERS:\n";
+        cout << "REJECT " << id << '\n';
+    }
 
-        for (auto &level : sellOrders) {
+    void display() const {
 
-            for (auto &order : level.second) {
-
-                cout << "ID: " << order.id
-                     << " Price: " << order.price
-                     << " Quantity: " << order.quantity
-                     << endl;
-            }
+        for (const auto& order : orders) {
+            cout << "OPEN " << order.id << " "
+                 << order.side << " "
+                 << order.price << " "
+                 << order.quantity << '\n';
         }
-
-        cout << "================================\n";
     }
 };
 
@@ -223,8 +184,7 @@ int main() {
     ifstream file("orders.txt");
 
     if (!file.is_open()) {
-
-        cerr << "Error: Could not open orders.txt\n";
+        cerr << "ERROR: Cannot open orders.txt\n";
         return 1;
     }
 
@@ -237,88 +197,69 @@ int main() {
             continue;
 
         stringstream ss(line);
-        string command;
+
+        char command;
 
         if (!(ss >> command))
             continue;
 
-        // Process CANCEL command.
-        if (command == "CANCEL") {
+        if (command == 'X') {
 
-            int id;
+            string id, extra;
 
-            if (!(ss >> id)) {
-
-                cerr << "Invalid CANCEL command: "
-                     << line << endl;
-                continue;
+            if (!(ss >> id) || (ss >> extra)) {
+                cerr << "BAD ROW: " << line << '\n';
+                return 1;
             }
 
-            string extra;
+            book.cancel(id);
+        }
 
-            if (ss >> extra) {
+        else if (command == 'L') {
 
-                cerr << "Invalid CANCEL command: "
-                     << line << endl;
-                continue;
+            string id, extra;
+            char side;
+            int price, quantity;
+
+            if (!(ss >> id >> side >> price >> quantity)
+                || (ss >> extra)
+                || (side != 'B' && side != 'S')
+                || price <= 0 || quantity <= 0) {
+
+                cerr << "BAD ROW: " << line << '\n';
+                return 1;
             }
 
-            if (id <= 0) {
+            book.processLimit(id, side, price, quantity);
+        }
 
-                cerr << "Invalid order ID: "
-                     << line << endl;
-                continue;
+        else if (command == 'M') {
+
+            string id, extra;
+            char side;
+            int price, quantity;
+
+            if (!(ss >> id >> side >> price >> quantity)
+                || (ss >> extra)
+                || (side != 'B' && side != 'S')
+                || price != 0 || quantity <= 0) {
+
+                cerr << "BAD ROW: " << line << '\n';
+                return 1;
             }
 
-            book.cancelOrder(id);
-            continue;
+            book.processMarket(id, side, quantity);
         }
 
-        // Process BUY and SELL commands.
-        Order order;
-        order.type = command;
-
-        if (!(ss >> order.id
-                 >> order.price
-                 >> order.quantity)) {
-
-            cerr << "Invalid order format: "
-                 << line << endl;
-            continue;
+        else {
+            cerr << "BAD ROW: " << line << '\n';
+            return 1;
         }
-
-        string extra;
-
-        if (ss >> extra) {
-
-            cerr << "Invalid order format: "
-                 << line << endl;
-            continue;
-        }
-
-        if (order.type != "BUY" &&
-            order.type != "SELL") {
-
-            cerr << "Invalid order type: "
-                 << line << endl;
-            continue;
-        }
-
-        if (order.id <= 0 ||
-            order.price <= 0 ||
-            order.quantity <= 0) {
-
-            cerr << "Invalid order values: "
-                 << line << endl;
-            continue;
-        }
-
-        book.addOrder(order);
     }
 
     file.close();
 
-    book.displayOrderBook();
+    book.display();
 
     return 0;
 }

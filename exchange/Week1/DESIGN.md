@@ -1,79 +1,110 @@
-# Exchange Order Book – Design Document
+# Exchange Week 1 - Design Document
 
 ## 1. Architecture
 
-The system consists of three main components:
+The matching engine is implemented in C++17.
 
-1. Order – Stores individual order information.
-2. OrderBook – Maintains buy and sell orders and performs matching.
-3. Main – Reads input commands and passes them to the OrderBook.
+Its main responsibilities are:
+- Reading order commands from orders.txt.
+- Maintaining resting buy and sell orders.
+- Matching incoming orders against compatible resting orders.
+- Handling cancellation requests.
+- Reporting fills, resting orders, expiration and rejection.
 
 ## 2. Order Structure
 
 Each order contains:
-
-- Order ID
-- Order Type (BUY or SELL)
-- Price
-- Quantity
+- Unique order ID.
+- Side: Buy or Sell.
+- Price.
+- Remaining quantity.
+- Order type: Limit or Market.
 
 ## 3. Data Structures
 
-### Buy Order Book
+The implementation uses:
+- std::list<Order> to maintain resting orders in arrival order.
+- std::set<std::string> to track every order ID previously used.
 
-Uses:
+The list preserves arrival order and supports removal of filled or cancelled orders.
 
-`map<int, deque<Order>, greater<int>>`
+The set prevents reuse of previously submitted order IDs.
 
-Higher-priced buy orders are prioritized.
+## 4. Price-Time Priority
 
-### Sell Order Book
+For incoming buy orders:
+- Select the lowest-priced compatible resting sell order.
+- A limit buy can match only when the resting sell price is at or below its limit.
 
-Uses:
+For incoming sell orders:
+- Select the highest-priced compatible resting buy order.
+- A limit sell can match only when the resting buy price is at or above its limit.
 
-`map<int, deque<Order>>`
+When multiple compatible orders have the same price, the earliest resting order is selected.
 
-Lower-priced sell orders are prioritized.
+The implementation scans the resting orders and selects the best price while preserving FIFO priority for equal prices.
 
-### FIFO Management
+## 5. Trade Execution
 
-Each price level uses a deque to preserve arrival order.
+- Trade quantity is the smaller of incoming and resting quantities.
+- Trade price is the resting order's price.
+- Both order quantities are reduced by the executed quantity.
+- Completely filled resting orders are removed.
+- Partially filled resting orders retain their original queue position.
 
-## 4. Matching Algorithm
+## 6. Market Orders
 
-When a BUY order arrives:
+Market orders do not specify an execution price.
 
-1. Check the lowest SELL price.
-2. Verify that the BUY price is sufficient.
-3. Execute a trade.
-4. Update both quantities.
-5. Remove completely filled orders.
-6. Continue until no compatible SELL order remains or the BUY order is filled.
-7. Store any remaining BUY quantity.
+They match against the best available opposite-side orders.
 
-When a SELL order arrives, the reverse process is followed using the highest BUY price.
+Any unfilled market-order quantity expires and is never added to the resting book.
 
-## 5. Cancellation Algorithm
+## 7. Cancellation
 
-1. Search the BUY order book.
-2. If the ID is found, remove the order.
-3. Otherwise, search the SELL order book.
-4. If found, remove the order.
-5. If neither contains the ID, display a cancellation failure message.
+Cancellation uses the X command followed by an order ID.
 
-## 6. Complexity
+A cancellation removes the remaining quantity of an active resting order.
 
-Let N represent the number of price levels and M the number of orders at a price level.
+Cancellation is rejected when the ID is unknown or the order has already been filled or cancelled.
 
-- Price-level lookup: O(log N)
-- Adding an order: O(log N), excluding matching.
-- Cancellation: O(N + M) in the worst case.
-- Matching: Depends on the number of orders executed.
+Previously used IDs cannot be reused.
 
-## 7. Design Decisions
+## 8. Input and Output
 
-- Ordered maps are used for price priority.
-- Deques are used for FIFO ordering.
-- Partial matching is supported.
-- Empty price levels are removed automatically.
-- Incoming orders are matched against the best available opposite-side price.
+Input commands:
+
+- L id side price quantity
+- M id side 0 quantity
+- X id
+
+Output records:
+
+- REST id price quantity
+- FILL incoming_id resting_id price quantity
+- CANCEL id quantity
+- EXPIRE id quantity
+- REJECT id
+- OPEN id side price quantity
+
+OPEN records list all remaining resting orders in arrival order.
+
+## 9. Complexity
+
+Let N be the number of resting orders.
+
+- Best compatible order search: O(N).
+- Insertion into the resting-order list: O(1), excluding matching.
+- Removal of a known list iterator: O(1).
+- ID lookup in the used-ID set: O(log N).
+- Cancellation search: O(N).
+
+Matching complexity depends on the number of resting orders examined and executed.
+
+## 10. Current Limitations
+
+- The implementation is intended for the Week 1 text-based exercise.
+- It is not a network exchange protocol.
+- It does not implement persistence or recovery.
+- It does not implement concurrent order submission.
+- It does not implement a production exchange's risk controls.
