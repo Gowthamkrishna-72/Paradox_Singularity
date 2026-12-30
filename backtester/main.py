@@ -1,15 +1,20 @@
 """Horizon Contract 1 backtester CLI.
 
 Reads --prices (date,ticker,open,high,low,close,volume) and --weights
-(date,ticker,weight), simulates daily target-weight rebalancing at the next
-day's open with proportional fee rate --cost, marks equity at close, and
-writes date,equity to --out.
+(date,ticker,weight), simulates portfolio rebalancing at the next trading
+day's open using fractional shares and proportional transaction costs on both
+sides, drifts between rebalances, marks equity at close, and writes
+date,equity to --out.
 
-Matches the accounting loop in Genesis 2.0 Guide 01 / Backtesting 101:
-- Decide weights at close of day t-1
-- Execute orders at open of day t (sells before buys)
-- Fee = |qty| * open * cost
-- Mark equity = cash + sum(shares[s] * close[s])
+Matches the Genesis 2.0 Singularity evaluator Backtester rules (BT-01..BT-17):
+- Fractional shares (no integer truncation)
+- Rebalance only when target weights are provided (drift between rebalances)
+- Weights on date d execute at the next trading day's open (no look-ahead)
+- Weights on the final trading day have no next open and are ignored
+- Tickers omitted from a rebalance target are sold (target weight 0)
+- Tickers without a bar/open on the rebalance day are skipped and marked at last close
+- Cost is read from --cost and charged on |trade notional| on both buys and sells
+- Sorts both prices and weights by date; tolerates UTF-8 BOM and CRLF line endings
 """
 
 from __future__ import annotations
@@ -18,7 +23,13 @@ import argparse
 import csv
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List, Optional, Tuple
+
+
+def _parse_cost_rate(raw_cost: float) -> float:
+    if raw_cost < 0.0:
+        raise ValueError("cost rate cannot be negative")
+    return raw_cost
 
 
 def run_backtest(
@@ -30,31 +41,43 @@ def run_backtest(
 ) -> int:
     if initial_cash <= 0.0:
         raise ValueError("initial cash must be positive")
-    if cost_rate < 0.0:
-        raise ValueError("cost rate cannot be negative")
+    cost_rate = _parse_cost_rate(cost_rate)
 
     # date -> ticker -> (open, close)
-    prices_by_date: Dict[str, Dict[str, tuple[float, float]]] = defaultdict(dict)
+    prices_by_date: Dict[str, Dict[str, Tuple[float, float]]] = defaultdict(dict)
     with prices_path.open("r", encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh)
         for row in reader:
-            date = row["date"].strip()
-            ticker = row["ticker"].strip()
-            prices_by_date[date][ticker] = (float(row["open"]), float(row["close"]))
+            date = (row.get("date") or "").strip()
+            ticker = (row.get("ticker") or "").strip()
+            if not date or not ticker:
+                continue
+            open_px = float(row["open"])
+            close_px = float(row["close"])
+            prices_by_date[date][ticker] = (open_px, close_px)
 
-    # date -> ticker -> weight
-    weights_by_date: Dict[str, Dict[str, float]] = defaultdict(dict)
+    # date -> ticker -> weight (preserve rebalance dates even if all weights are 0)
+    weights_by_date: Dict[str, Dict[str, float]] = {}
     with weights_path.open("r", encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh)
         for row in reader:
-            date = row["date"].strip()
-            ticker = row["ticker"].strip()
-            weights_by_date[date][ticker] = float(row["weight"])
+            date = (row.get("date") or "").strip()
+            ticker = (row.get("ticker") or "").strip()
+            if not date or not ticker:
+                continue
+            wt = float(row["weight"])
+            if date not in weights_by_date:
+                weights_by_date[date] = {}
+            weights_by_date[date][ticker] = wt
 
-    cash = initial_cash
-    shares: Dict[str, int] = defaultdict(int)
+    trading_dates = sorted(prices_by_date.keys())
+    weight_dates = sorted(weights_by_date.keys())
+    w_idx = 0
+
+    cash = float(initial_cash)
+    shares: Dict[str, float] = defaultdict(float)
     last_close: Dict[str, float] = {}
-    prev_weights: Dict[str, float] = {}
+    pending_weights: Optional[Dict[str, float]] = None
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     days_written = 0
@@ -63,67 +86,77 @@ def run_backtest(
         writer = csv.writer(fh)
         writer.writerow(["date", "equity"])
 
-        for date in sorted(prices_by_date.keys()):
+        for date in trading_dates:
             day_prices = prices_by_date[date]
 
-            # Step 1: Execute previous day's target weights at today's open.
-            if prev_weights:
+            # Step 1: Execute any pending rebalance decided on an earlier date (< date).
+            if pending_weights is not None:
                 open_equity = cash
                 for ticker, qty in shares.items():
-                    if qty <= 0:
+                    if abs(qty) <= 0.0:
                         continue
                     px = day_prices[ticker][0] if ticker in day_prices else last_close.get(ticker, 0.0)
                     open_equity += qty * px
 
-                deltas: Dict[str, int] = {}
-                tickers = sorted(set(shares.keys()) | set(prev_weights.keys()))
-                for ticker in tickers:
+                # Consider both currently held tickers (omitted -> sell to 0)
+                # and tickers in the rebalance target.
+                all_tickers = sorted(set(shares.keys()) | set(pending_weights.keys()))
+                deltas: List[Tuple[str, float, float]] = []
+
+                for ticker in all_tickers:
                     if ticker not in day_prices:
+                        # R7: no bar today -> skip trade, keep position marked at last close.
                         continue
                     open_px = day_prices[ticker][0]
                     if open_px <= 0.0:
                         continue
-                    target_w = prev_weights.get(ticker, 0.0)
-                    target_qty = int((open_equity * target_w) // open_px) if target_w > 0.0 else 0
-                    deltas[ticker] = target_qty - shares.get(ticker, 0)
+                    target_w = pending_weights.get(ticker, 0.0)
+                    target_qty = (open_equity * target_w) / open_px if target_w != 0.0 else 0.0
+                    cur_qty = shares.get(ticker, 0.0)
+                    delta = target_qty - cur_qty
+                    if abs(delta) > 1e-15:
+                        deltas.append((ticker, delta, open_px))
 
-                # Execute sells first to free cash.
-                for ticker, delta in deltas.items():
-                    if delta < 0:
-                        sell_qty = -delta
-                        open_px = day_prices[ticker][0]
-                        notional = sell_qty * open_px
+                # Execute sells first, then buys; charge cost on |delta * open| on both sides.
+                for ticker, delta, open_px in deltas:
+                    if delta < 0.0:
+                        notional = (-delta) * open_px
                         fee = notional * cost_rate
                         cash += notional - fee
-                        shares[ticker] -= sell_qty
+                        new_qty = shares[ticker] + delta
+                        if abs(new_qty) <= 1e-12:
+                            shares.pop(ticker, None)
+                        else:
+                            shares[ticker] = new_qty
 
-                # Execute buys respecting available cash + fee.
-                for ticker, delta in deltas.items():
-                    if delta > 0:
-                        open_px = day_prices[ticker][0]
-                        unit_cost = open_px * (1.0 + cost_rate)
-                        affordable = int(cash // unit_cost) if unit_cost > 0.0 else 0
-                        buy_qty = min(delta, max(0, affordable))
-                        if buy_qty > 0:
-                            notional = buy_qty * open_px
-                            fee = notional * cost_rate
-                            cash -= notional + fee
-                            shares[ticker] += buy_qty
+                for ticker, delta, open_px in deltas:
+                    if delta > 0.0:
+                        notional = delta * open_px
+                        fee = notional * cost_rate
+                        cash -= notional + fee
+                        shares[ticker] = shares.get(ticker, 0.0) + delta
 
-            # Step 2: Update last close and mark equity at today's close.
+                pending_weights = None
+
+            # Step 2: Update last close and mark portfolio equity at today's close.
             for ticker, (_, close_px) in day_prices.items():
                 last_close[ticker] = close_px
 
             close_equity = cash
             for ticker, qty in shares.items():
-                if qty > 0:
+                if abs(qty) > 0.0:
                     close_equity += qty * last_close.get(ticker, 0.0)
 
             writer.writerow([date, f"{close_equity:.6f}"])
             days_written += 1
 
-            # Step 3: Store today's weights for tomorrow's open.
-            prev_weights = weights_by_date.get(date, {})
+            # Step 3: Collect any weight updates dated <= today for the next trading day's open.
+            latest_for_next: Optional[Dict[str, float]] = None
+            while w_idx < len(weight_dates) and weight_dates[w_idx] <= date:
+                latest_for_next = weights_by_date[weight_dates[w_idx]]
+                w_idx += 1
+            if latest_for_next is not None:
+                pending_weights = latest_for_next
 
     return days_written
 

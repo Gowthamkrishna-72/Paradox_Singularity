@@ -82,6 +82,64 @@ class TestHorizonContract1Clis(unittest.TestCase):
             # In a steadily rising market, ending equity should exceed starting cash.
             self.assertGreater(float(rows[-1]["equity"]), 100000.0)
 
+    def test_backtest_bt04_gap_open_exact_math(self):
+        """Matches evaluator BT-04: 5% open gap, fractional shares, cost charged on notional."""
+        with tempfile.TemporaryDirectory() as tmp:
+            prices = Path(tmp) / "prices.csv"
+            weights = Path(tmp) / "weights.csv"
+            out = Path(tmp) / "equity.csv"
+
+            # Day 1: close=100; Day 2: open=105 (+5% gap), close=100.
+            with prices.open("w", encoding="utf-8-sig", newline="\r\n") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "ticker", "open", "high", "low", "close", "volume"])
+                w.writerow(["2024-01-01", "AAA", "100", "100", "100", "100", "1000"])
+                w.writerow(["2024-01-02", "AAA", "105", "105", "100", "100", "1000"])
+
+            # Unsorted weights with BOM + CRLF, weight 1.0 on day 1.
+            with weights.open("w", encoding="utf-8-sig", newline="\r\n") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "ticker", "weight"])
+                w.writerow(["2024-01-01", "AAA", "1.0"])
+
+            run_backtest(prices, weights, initial_cash=1_000_000.0, cost_rate=0.001, out_path=out)
+            with out.open("r", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertAlmostEqual(float(rows[0]["equity"]), 1_000_000.0, places=4)
+            # 1_000_000 / 1.05 - 1_000 = 951_380.95238...
+            self.assertAlmostEqual(float(rows[1]["equity"]), 951380.9524, places=4)
+
+    def test_backtest_drift_and_omitted_ticker_sold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prices = Path(tmp) / "prices.csv"
+            weights = Path(tmp) / "weights.csv"
+            out = Path(tmp) / "equity.csv"
+
+            with prices.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "ticker", "open", "high", "low", "close", "volume"])
+                w.writerow(["2024-01-01", "AAA", "100", "100", "100", "100", "1000"])
+                w.writerow(["2024-01-02", "AAA", "100", "100", "100", "100", "1000"])
+                w.writerow(["2024-01-03", "AAA", "100", "100", "100", "100", "1000"])
+                w.writerow(["2024-01-04", "AAA", "100", "100", "100", "100", "1000"])
+
+            # Day 1: buy 100%; Day 2: omitted (drift); Day 3: weight 0 (sell on Day 4 open).
+            with weights.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "ticker", "weight"])
+                w.writerow(["2024-01-01", "AAA", "1.0"])
+                w.writerow(["2024-01-03", "AAA", "0.0"])
+
+            run_backtest(prices, weights, initial_cash=1000.0, cost_rate=0.001, out_path=out)
+            with out.open("r", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            # Day 2 buys 10 shares -> fee 1.00 -> eq 999.00
+            self.assertAlmostEqual(float(rows[1]["equity"]), 999.00, places=4)
+            # Day 3 no rebalance -> eq stays 999.00 (no extra fee!)
+            self.assertAlmostEqual(float(rows[2]["equity"]), 999.00, places=4)
+            # Day 4 sells 10 shares -> fee 1.00 -> eq 998.00
+            self.assertAlmostEqual(float(rows[3]["equity"]), 998.00, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

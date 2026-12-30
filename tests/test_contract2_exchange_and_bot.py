@@ -10,20 +10,33 @@ from bots.main import MarketMakerBot
 from exchange.main import ExchangeServer
 
 
-def _recv_until(sock: socket.socket, skip_types: tuple[str, ...] = ("book_update",)) -> dict:
-    with sock.makefile("r", encoding="utf-8") as r:
+class _LineClient:
+    def __init__(self, host: str, port: int, timeout: float = 2.0) -> None:
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        self._reader = self.sock.makefile("r", encoding="utf-8")
+
+    def send(self, payload: dict) -> None:
+        self.sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+
+    def recv(self, skip_types: tuple[str, ...] = ("book_update",)) -> dict:
         while True:
-            line = r.readline()
+            line = self._reader.readline()
             if not line:
                 raise AssertionError("Socket closed before expected message")
             msg = json.loads(line)
             if msg.get("type") not in skip_types:
                 return msg
 
+    def send_and_recv(self, payload: dict) -> dict:
+        self.send(payload)
+        return self.recv()
 
-def _send_and_recv(sock: socket.socket, payload: dict) -> dict:
-    sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-    return _recv_until(sock)
+    def close(self) -> None:
+        try:
+            self._reader.close()
+        finally:
+            self.sock.close()
 
 
 class TestContract2ExchangeAndBot(unittest.TestCase):
@@ -39,55 +52,70 @@ class TestContract2ExchangeAndBot(unittest.TestCase):
         self.thread.join(timeout=2.0)
 
     def test_four_concurrent_clients_match_and_cancel(self):
-        sockets = [socket.create_connection(("127.0.0.1", self.port), timeout=2.0) for _ in range(4)]
+        clients = [_LineClient("127.0.0.1", self.port, timeout=2.0) for _ in range(4)]
         try:
-            for s in sockets:
-                s.settimeout(2.0)
-
             # Client 0 posts a resting sell order.
-            ack = _send_and_recv(
-                sockets[0],
+            ack = clients[0].send_and_recv(
                 {"type": "new_order", "order_id": "s1", "symbol": "SIM", "side": "SELL", "order_type": "LIMIT", "price": 101.0, "qty": 10},
             )
             self.assertEqual(ack["type"], "ack")
             self.assertEqual(ack["status"], "ACCEPTED")
 
             # Duplicate ID rejected.
-            dup = _send_and_recv(
-                sockets[1],
+            dup = clients[1].send_and_recv(
                 {"type": "new_order", "order_id": "s1", "symbol": "SIM", "side": "BUY", "order_type": "LIMIT", "price": 101.0, "qty": 5},
             )
             self.assertEqual(dup["type"], "reject")
 
             # Client 1 sends a crossing buy order -> partial fill at resting price 101.0.
-            sockets[1].sendall(
-                (json.dumps({"type": "new_order", "order_id": "b1", "symbol": "SIM", "side": "BUY", "order_type": "LIMIT", "price": 102.0, "qty": 4}) + "\n").encode("utf-8")
+            clients[1].send(
+                {"type": "new_order", "order_id": "b1", "symbol": "SIM", "side": "BUY", "order_type": "LIMIT", "price": 102.0, "qty": 4},
             )
-            received = [_recv_until(sockets[1]), _recv_until(sockets[1])]
+            received = [clients[1].recv(), clients[1].recv()]
             self.assertEqual(received[0]["type"], "ack")
             self.assertEqual(received[1]["type"], "fill")
             self.assertEqual(received[1]["price"], 101.0)
             self.assertEqual(received[1]["qty"], 4)
 
             # Client 2 cannot cancel Client 0's order.
-            rej = _send_and_recv(sockets[2], {"type": "cancel", "order_id": "s1"})
-            self.assertEqual(rej["type"], "reject")
+            rej = clients[2].send_and_recv({"type": "cancel", "order_id": "s1"})
+            self.assertEqual(rej["reason"], "not_owner")
 
-            # Client 0 cancels remaining 6 shares.
-            sockets[0].sendall((json.dumps({"type": "cancel", "order_id": "s1"}) + "\n").encode("utf-8"))
+            # Client 0 cancels remaining 6 shares (skip its maker fill first).
+            clients[0].send({"type": "cancel", "order_id": "s1"})
             c0_events = []
-            with sockets[0].makefile("r", encoding="utf-8") as r:
-                deadline = time.monotonic() + 2.0
-                while time.monotonic() < deadline:
-                    ev = json.loads(r.readline())
-                    c0_events.append(ev)
-                    if ev.get("type") == "ack" and ev.get("action") == "CANCEL":
-                        break
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                ev = clients[0].recv()
+                c0_events.append(ev)
+                if ev.get("type") == "ack" and ev.get("action") == "CANCEL":
+                    break
             cancel_ack = next(e for e in c0_events if e.get("action") == "CANCEL")
             self.assertEqual(cancel_ack["cancelled_qty"], 6)
+
+            # Second cancel gets already_cancelled; unknown order gets unknown_order.
+            c_again = clients[0].send_and_recv({"type": "cancel", "order_id": "s1"})
+            self.assertEqual(c_again["reason"], "already_cancelled")
+            c_unk = clients[0].send_and_recv({"type": "cancel", "order_id": "nope"})
+            self.assertEqual(c_unk["reason"], "unknown_order")
+
+            # Off-tick and bad_qty rejections.
+            off_tick = clients[0].send_and_recv(
+                {"type": "new_order", "order_id": "ot1", "symbol": "SIM", "side": "BUY", "order_type": "LIMIT", "price": 100.005, "qty": 1},
+            )
+            self.assertEqual(off_tick["reason"], "off_tick")
+            bad_qty = clients[0].send_and_recv(
+                {"type": "new_order", "order_id": "bq1", "symbol": "SIM", "side": "BUY", "order_type": "LIMIT", "price": 100.0, "qty": 0},
+            )
+            self.assertEqual(bad_qty["reason"], "bad_qty")
+
+            # Reset clears book & IDs while preserving tick.
+            rst = clients[0].send_and_recv({"type": "reset"})
+            self.assertEqual(rst["action"], "RESET")
+            self.assertEqual(rst["tick"], 0.01)
         finally:
-            for s in sockets:
-                s.close()
+            for c in clients:
+                c.close()
 
     def test_market_making_bot_respects_position_limits(self):
         bot = MarketMakerBot(symbol="SIM", max_position=100)
