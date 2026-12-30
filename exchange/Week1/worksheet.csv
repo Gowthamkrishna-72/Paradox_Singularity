@@ -1,9 +1,11 @@
-Test_ID,Test_Name,Description,Input_File,Expected_Result,Status
-TC01,Empty,Verify empty order book,tests/empty/orders.txt,Empty BUY and SELL books,PASSED
-TC02,No_Cross,Verify non-crossing orders,tests/no_cross/orders.txt,All orders remain unmatched,PASSED
-TC03,FIFO,Verify time priority at same price,tests/fifo/orders.txt,Earlier BUY order matched first,PASSED
-TC04,Price_Levels,Verify price priority,tests/levels/orders.txt,Highest BUY price matched first,PASSED
-TC05,Cancellation,Verify order cancellation,tests/cancel/orders.txt,Specified order removed from book,PASSED
-TC06,Sweep,Verify matching across price levels,tests/sweep/orders.txt,Incoming order matches multiple price levels,PASSED
-TC07,Custom,Verify custom cancellation scenarios,tests/my_test/orders.txt,Valid cancellation succeeds and invalid cancellation fails,PASSED
-```
+Step,Input,Output,Remaining resting orders after step,Cumulative traded quantity,Cumulative traded value
+1,L A S 102 4,REST A 102 4,A S 102 4,0,0
+2,L B S 101 3,REST B 101 3,A S 102 4; B S 101 3,0,0
+3,L C S 101 5,REST C 101 5,A S 102 4; B S 101 3; C S 101 5,0,0
+4,L D B 99 6,REST D 99 6,A S 102 4; B S 101 3; C S 101 5; D B 99 6,0,0
+5,L E B 102 6,FILL E B 101 3; FILL E C 101 3,A S 102 4; C S 101 2; D B 99 6,6,606
+6,X C,CANCEL C 2,A S 102 4; D B 99 6,6,606
+7,M F B 0 6,FILL F A 102 4; EXPIRE F 2,D B 99 6,10,1014
+8,L G B 99 2,REST G 99 2,D B 99 6; G B 99 2,10,1014
+9,L H S 98 7,FILL H D 99 6; FILL H G 99 1,G B 99 1,17,1707
+10,X D,REJECT D,G B 99 1,17,1707

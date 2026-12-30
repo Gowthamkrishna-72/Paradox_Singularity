@@ -169,4 +169,12 @@ Record the checks performed, their results, reviewer and approval for each contr
 
 **Important:** Passing automated validation confirms the implemented structural and numerical checks. It does not independently certify the accuracy or completeness of source market data.
 
-**Current Data Validation Status:** Six-day structural validation, selected five-day corporate-action manual verification, and full 2021–2026 historical consolidation, calendar validation, and SQLite source-to-output reconciliation passed. Full 5-year corporate-action source verification/adjustment, independent second-source comparison, and team approvals remain pending.
+**Current Data Validation Status:** Six-day structural validation, selected five-day corporate-action manual verification, full 2021–2026 historical consolidation (both `historical_prices_2021_2026.csv` and rebuilt `historical_ohlcv.csv` via Legacy + UDiFF `build_unified_historical_ohlcv.py`), calendar validation, and SQLite source-to-output reconciliation passed. Full 5-year corporate-action source verification/adjustment, independent second-source comparison, Horizon Contract 1/2 CLI integration, Docker build validation, and team approvals remain pending.
+
+## 2026-12-30 Engineering Audit & Fixes
+
+- **Unified OHLCV Builder (`data/scripts/build_unified_historical_ohlcv.py`)**: Upgraded to parse both Legacy (`629` files) and UDiFF (`611` files) raw CSVs with numeric/date validation, duplicate-conflict detection, and atomic write. Rebuilt `data/processed/historical_ohlcv.csv` (previous copy backed up to `data/processed/historical_ohlcv.csv.bak`): `2,494,000` EQ records, `1,233` trading dates (`2021-12-27` to `2026-12-24`), `3,399` tickers, `0` skipped files, `0` malformed rows, `14,275` identical duplicates deduplicated, `0` conflicting duplicates.
+- **Records by Year**: `2021`: 8,305 | `2022`: 438,894 | `2023`: 445,186 | `2024`: 461,929 | `2025`: 529,758 | `2026`: 609,928.
+- **Python vs. C++ Backtester Parity**: Confirmed identical SMA 5/20 prior-bar logic, `open` execution, `0.001` fee rate, and `close` equity marking. Difference on 623-bar `RELIANCE` (`79,936.79` vs `97,033.2673`) is fully explained by Python's default `RiskLimits(max_position_fraction=0.95, max_drawdown_pct=20.0)`. With matching limits (`1.0`, `1e9`), Python produced `97,033.2672` (`41` fills).
+- **Regression Tests**: Added `tests/test_unified_ohlcv_and_parity.py` covering Legacy+UDiFF merging, malformed/skipped reporting, duplicate conflicts, signal causality (no look-ahead), and risk-limit parity.
+- **Validator Sign-off**: Pending human reviewer approval (PR #2: `week1` -> `main`).
