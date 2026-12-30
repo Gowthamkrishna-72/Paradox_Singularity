@@ -1,17 +1,14 @@
-"""Horizon Contract 2 TCP JSON-line matching engine server.
+"""Contract 2 v1.0 matching engine server (NDJSON over TCP).
 
-Implements a multi-client, price-time priority (FIFO) exchange matching engine
-speaking NDJSON over TCP, matching Genesis 2.0 Guide 02 and the evaluator
-behaviors surfaced in ME-01..ME-31:
-- Order ack -> fill(s) -> book_update ordering
-- Exact cancel rejection reasons: unknown_order, already_filled, already_cancelled, not_owner
-- Validation rejection reasons: bad_qty, off_tick, bad_price, duplicate_id, bad_line
-- Market order remainder cancels with reason market_unfilled
-- Partial fills preserve resting time priority
-- book_update includes top 5 bids and top 5 asks summed per price level
-- Supports reset command (clears book, ids, last_trade; preserves tick if omitted)
-- Closed connection's resting orders stay in the book and continue to match
-- Malformed lines return an error + book_update without crashing the server
+Implements the exact wire format from GAURAVSVNIT/Singularity_Starter_Pack
+docs/contract2_v1.md:
+- UTF-8 JSON lines ending in '\n', max 4096 bytes including newline
+- Integer prices in paise (tick in {1, 5, 10}; default 1)
+- Integer order_id issued by engine, per-connection client_id (1..32 chars)
+- Exact message ordering: ack -> fill(s) (incoming then resting) -> cancelled -> book_update
+- book_update sent after EVERY inbound message (including rejected, malformed, reset)
+- reset returns book_update(seq=0) to every client with NO ack
+- No book_update on connect or disconnect; disconnected orders remain resting
 """
 
 from __future__ import annotations
@@ -19,318 +16,384 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
-import math
 import signal
 import socket
 import threading
 from collections import defaultdict
 from dataclasses import dataclass
-from decimal import Decimal
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
+
+MAX_LINE_BYTES = 4096
+VALID_TICKS = {1, 5, 10}
+
+
+def _is_strict_int(val: object) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
 
 
 @dataclass
 class RestingOrder:
-    order_id: str
-    symbol: str
-    side: str  # "B" or "S"
-    price: float
-    qty: int
+    order_id: int
+    side: str  # "buy" or "sell"
+    price: int  # integer paise
+    remaining: int
     seq: int
-    owner: str
+    conn_id: int
 
 
 class MatchingEngine:
-    """Thread-safe FIFO price-time priority matching engine."""
+    """Thread-safe Contract 2 v1.0 FIFO price-time priority matching engine."""
 
-    def __init__(self, default_tick: float = 0.01) -> None:
+    def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._seq = itertools.count(1)
-        self._tick: float = default_tick
-        self._seen_ids: set[str] = set()
-        self._order_status: Dict[str, str] = {}  # order_id -> OPEN | FILLED | CANCELLED
-        self._order_owner: Dict[str, str] = {}
-        self._books: Dict[str, List[RestingOrder]] = {}
-        self._last_price: Dict[str, Optional[float]] = {}
+        self._tick: int = 1
+        self._book_seq: int = 0
+        self._order_seq = itertools.count(1)
+        self._arrival_seq = itertools.count(1)
+        self._trade_seq = itertools.count(1)
+        self._last_trade: Optional[int] = None
 
-    def _normalize_side(self, raw: object) -> Optional[str]:
-        if not isinstance(raw, str):
-            return None
-        val = raw.strip().upper()
-        if val in ("B", "BUY"):
-            return "B"
-        if val in ("S", "SELL"):
-            return "S"
-        return None
+        self._bids: List[RestingOrder] = []
+        self._asks: List[RestingOrder] = []
+        # order_id -> (conn_id, status: "open"|"filled"|"cancelled")
+        self._orders_meta: Dict[int, Tuple[int, str]] = {}
+        # conn_id -> set of used client_ids since last reset (accepted OR rejected)
+        self._used_client_ids: Dict[int, Set[str]] = defaultdict(set)
 
-    def _is_on_tick(self, price: float) -> bool:
-        if self._tick <= 0.0:
-            return True
-        dp = Decimal(str(price))
-        dt = Decimal(str(self._tick))
-        rem = dp % dt
-        return rem == Decimal(0)
-
-    def _top_levels(self, orders: List[RestingOrder], side: str, limit: int = 5) -> List[List[float]]:
-        agg: Dict[float, int] = defaultdict(int)
+    def _top_levels(self, orders: List[RestingOrder], reverse: bool) -> List[List[int]]:
+        agg: Dict[int, int] = defaultdict(int)
         for o in orders:
-            if o.side == side:
-                agg[o.price] += o.qty
-        sorted_prices = sorted(agg.keys(), reverse=(side == "B"))[:limit]
-        return [[px, agg[px]] for px in sorted_prices]
+            agg[o.price] += o.remaining
+        prices = sorted(agg.keys(), reverse=reverse)[:5]
+        return [[px, agg[px]] for px in prices]
 
-    def book_update(self, symbol: str = "SIM") -> dict:
-        orders = self._books.get(symbol, [])
-        bids = self._top_levels(orders, "B", limit=5)
-        asks = self._top_levels(orders, "S", limit=5)
+    def _make_book_update(self, increment: bool = True) -> dict:
+        if increment:
+            self._book_seq += 1
         return {
             "type": "book_update",
-            "symbol": symbol,
-            "bids": bids,
-            "asks": asks,
-            "best_bid": bids[0][0] if bids else None,
-            "best_bid_qty": bids[0][1] if bids else 0,
-            "best_ask": asks[0][0] if asks else None,
-            "best_ask_qty": asks[0][1] if asks else 0,
-            "last_price": self._last_price.get(symbol),
-            "tick": self._tick,
+            "seq": self._book_seq,
+            "bids": self._top_levels(self._bids, reverse=True),
+            "asks": self._top_levels(self._asks, reverse=False),
+            "last_trade": self._last_trade,
         }
 
-    def handle_message(self, owner: str, msg: dict) -> Tuple[List[Tuple[Optional[str], dict]], List[dict]]:
-        """Process one JSON message.
+    def _malformed(self) -> Tuple[List[Tuple[int, dict]], List[dict]]:
+        # Caller must pass conn_id when sending; sentinel -1 means requester.
+        with self._lock:
+            upd = self._make_book_update(increment=True)
+        return [(-1, {"type": "error", "reason": "malformed"})], [upd]
 
-        Returns (direct_events, broadcast_events), where direct_events contains
-        (target_owner_or_None_for_requester, payload).
-        """
+    def handle_raw_line(self, conn_id: int, raw: bytes) -> Tuple[List[Tuple[int, dict]], List[dict]]:
+        if len(raw) > MAX_LINE_BYTES or not raw.endswith(b"\n"):
+            return self._malformed()
+        if raw.startswith(b"\xef\xbb\xbf"):
+            return self._malformed()
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return self._malformed()
+        line = text[:-1]
+        if line.endswith("\r"):
+            line = line[:-1]
+        try:
+            msg = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            return self._malformed()
+        if not isinstance(msg, dict):
+            return self._malformed()
+
         mtype = msg.get("type")
         if mtype == "new_order":
-            return self._handle_new_order(owner, msg)
+            return self._handle_new_order(conn_id, msg)
         if mtype == "cancel":
-            return self._handle_cancel(owner, msg)
+            return self._handle_cancel(conn_id, msg)
         if mtype == "reset":
-            return self._handle_reset(owner, msg)
-        if mtype == "ping":
-            return [(None, {"type": "pong"})], []
-        if mtype == "snapshot":
-            symbol = str(msg.get("symbol", "SIM"))
-            with self._lock:
-                return [(None, self.book_update(symbol))], []
-        symbol = str(msg.get("symbol", "SIM"))
+            return self._handle_reset(msg)
+        return self._malformed()
+
+    def _handle_reset(self, msg: dict) -> Tuple[List[Tuple[int, dict]], List[dict]]:
+        has_tick = "tick" in msg and msg["tick"] is not None
+        if "tick" in msg:
+            tval = msg["tick"]
+            if not _is_strict_int(tval) or tval not in VALID_TICKS:
+                return self._malformed()
         with self._lock:
-            upd = self.book_update(symbol)
-        return [(None, {"type": "error", "order_id": msg.get("order_id"), "reason": "unknown_type"})], [upd]
+            if has_tick:
+                self._tick = int(msg["tick"])
+            self._bids.clear()
+            self._asks.clear()
+            self._orders_meta.clear()
+            self._used_client_ids.clear()
+            self._last_trade = None
+            self._book_seq = 0
+            self._order_seq = itertools.count(1)
+            self._arrival_seq = itertools.count(1)
+            self._trade_seq = itertools.count(1)
+            upd = self._make_book_update(increment=False)
+        # No ack on reset; only book_update with seq=0 to every client.
+        return [], [upd]
 
-    def _handle_reset(self, owner: str, msg: dict) -> Tuple[List[Tuple[Optional[str], dict]], List[dict]]:
+    def _handle_new_order(self, conn_id: int, msg: dict) -> Tuple[List[Tuple[int, dict]], List[dict]]:
+        # Malformed checks first
+        client_id = msg.get("client_id")
+        if not isinstance(client_id, str) or not (1 <= len(client_id) <= 32):
+            return self._malformed()
+
+        order_type = msg.get("order_type", "limit")
+        if order_type not in ("limit", "market"):
+            return self._malformed()
+
         with self._lock:
-            raw_tick = msg.get("tick")
-            if isinstance(raw_tick, (int, float)) and not isinstance(raw_tick, bool) and raw_tick > 0:
-                self._tick = float(raw_tick)
-            self._seen_ids.clear()
-            self._order_status.clear()
-            self._order_owner.clear()
-            self._books.clear()
-            self._last_price.clear()
-            self._seq = itertools.count(1)
-            symbol = str(msg.get("symbol", "SIM"))
-            upd = self.book_update(symbol)
-        return [(None, {"type": "ack", "action": "RESET", "status": "RESET", "tick": self._tick})], [upd]
+            used = self._used_client_ids[conn_id]
+            # Validate in exact Contract 2 priority order
+            side = msg.get("side")
+            reject_reason: Optional[str] = None
+            if side not in ("buy", "sell"):
+                reject_reason = "bad_side"
+            elif not _is_strict_int(msg.get("qty")) or msg["qty"] < 1:
+                reject_reason = "bad_qty"
+            elif order_type == "limit" and (not _is_strict_int(msg.get("price")) or msg["price"] <= 0):
+                reject_reason = "bad_price"
+            elif order_type == "limit" and (msg["price"] % self._tick != 0):
+                reject_reason = "off_tick"
+            elif client_id in used:
+                reject_reason = "duplicate_client_id"
 
-    def _handle_new_order(self, owner: str, msg: dict) -> Tuple[List[Tuple[Optional[str], dict]], List[dict]]:
-        order_id = msg.get("order_id")
-        if not isinstance(order_id, str) or not order_id.strip():
-            return [(None, {"type": "reject", "order_id": order_id, "reason": "bad_order_id"})], []
-        order_id = order_id.strip()
+            # Rejected order STILL consumes client_id (ME-26)
+            used.add(client_id)
 
-        symbol = msg.get("symbol", "SIM")
-        if not isinstance(symbol, str) or not symbol.strip():
-            return [(None, {"type": "reject", "order_id": order_id, "reason": "bad_symbol"})], []
-        symbol = symbol.strip()
+            if reject_reason is not None:
+                upd = self._make_book_update(increment=True)
+                return [
+                    (
+                        conn_id,
+                        {
+                            "type": "ack",
+                            "for": "new_order",
+                            "client_id": client_id,
+                            "status": "rejected",
+                            "reason": reject_reason,
+                        },
+                    )
+                ], [upd]
 
-        side = self._normalize_side(msg.get("side"))
-        if side is None:
-            return [(None, {"type": "reject", "order_id": order_id, "reason": "bad_side"})], []
+            order_id = next(self._order_seq)
+            remaining = int(msg["qty"])
+            price = int(msg["price"]) if order_type == "limit" else 0
+            self._orders_meta[order_id] = (conn_id, "open")
 
-        order_type = str(msg.get("order_type", "LIMIT")).strip().upper()
-        if order_type not in ("LIMIT", "MARKET"):
-            return [(None, {"type": "reject", "order_id": order_id, "reason": "bad_order_type"})], []
+            direct: List[Tuple[int, dict]] = [
+                (
+                    conn_id,
+                    {
+                        "type": "ack",
+                        "for": "new_order",
+                        "client_id": client_id,
+                        "order_id": order_id,
+                        "status": "accepted",
+                    },
+                )
+            ]
 
-        raw_qty = msg.get("qty")
-        if isinstance(raw_qty, bool) or not isinstance(raw_qty, (int, float)) or int(raw_qty) != raw_qty or int(raw_qty) <= 0:
-            return [(None, {"type": "reject", "order_id": order_id, "reason": "bad_qty"})], []
-        remaining = int(raw_qty)
-
-        price = 0.0
-        if order_type == "LIMIT":
-            raw_price = msg.get("price")
-            if isinstance(raw_price, bool) or not isinstance(raw_price, (int, float)):
-                return [(None, {"type": "reject", "order_id": order_id, "reason": "bad_price"})], []
-            price = float(raw_price)
-            if not math.isfinite(price) or price <= 0.0:
-                return [(None, {"type": "reject", "order_id": order_id, "reason": "bad_price"})], []
-            if not self._is_on_tick(price):
-                return [(None, {"type": "reject", "order_id": order_id, "reason": "off_tick"})], []
-
-        msg_owner = msg.get("client_id")
-        eff_owner = msg_owner.strip() if isinstance(msg_owner, str) and msg_owner.strip() else owner
-
-        direct: List[Tuple[Optional[str], dict]] = []
-        with self._lock:
-            if order_id in self._seen_ids:
-                return [(None, {"type": "reject", "order_id": order_id, "reason": "duplicate_id"})], []
-            self._seen_ids.add(order_id)
-            self._order_owner[order_id] = eff_owner
-
-            book = self._books.setdefault(symbol, [])
-            direct.append((
-                None,
-                {
-                    "type": "ack",
-                    "order_id": order_id,
-                    "symbol": symbol,
-                    "action": "NEW",
-                    "status": "ACCEPTED",
-                    "remaining_qty": remaining,
-                },
-            ))
-
-            while remaining > 0:
-                opp_side = "S" if side == "B" else "B"
-                candidates = [o for o in book if o.side == opp_side]
-                if not candidates:
-                    break
-
-                if side == "B":
-                    best = min(candidates, key=lambda o: (o.price, o.seq))
-                    if order_type == "LIMIT" and best.price > price:
+            opp_book = self._asks if side == "buy" else self._bids
+            while remaining > 0 and opp_book:
+                if side == "buy":
+                    best = min(opp_book, key=lambda o: (o.price, o.seq))
+                    if order_type == "limit" and best.price > price:
                         break
                 else:
-                    best = max(candidates, key=lambda o: (o.price, -o.seq))
-                    if order_type == "LIMIT" and best.price < price:
+                    best = max(opp_book, key=lambda o: (o.price, -o.seq))
+                    if order_type == "limit" and best.price < price:
                         break
 
-                fill_qty = min(remaining, best.qty)
+                fill_qty = min(remaining, best.remaining)
                 fill_px = best.price
+                trade_id = next(self._trade_seq)
                 remaining -= fill_qty
-                best.qty -= fill_qty
-                self._last_price[symbol] = fill_px
+                best.remaining -= fill_qty
+                self._last_trade = fill_px
 
-                direct.append((
-                    None,
-                    {
-                        "type": "fill",
-                        "incoming_id": order_id,
-                        "resting_id": best.order_id,
-                        "symbol": symbol,
-                        "side": "BUY" if side == "B" else "SELL",
-                        "price": fill_px,
-                        "qty": fill_qty,
-                        "liquidity": "TAKER",
-                    },
-                ))
-                direct.append((
-                    best.owner,
-                    {
-                        "type": "fill",
-                        "incoming_id": order_id,
-                        "resting_id": best.order_id,
-                        "symbol": symbol,
-                        "side": "BUY" if best.side == "B" else "SELL",
-                        "price": fill_px,
-                        "qty": fill_qty,
-                        "liquidity": "MAKER",
-                    },
-                ))
-
-                if best.qty == 0:
-                    self._order_status[best.order_id] = "FILLED"
-                    book.remove(best)
-
-            if remaining > 0 and order_type == "LIMIT":
-                self._order_status[order_id] = "OPEN"
-                book.append(
-                    RestingOrder(
-                        order_id=order_id,
-                        symbol=symbol,
-                        side=side,
-                        price=price,
-                        qty=remaining,
-                        seq=next(self._seq),
-                        owner=eff_owner,
+                # Incoming fill FIRST, then resting fill (clarified)
+                direct.append(
+                    (
+                        conn_id,
+                        {
+                            "type": "fill",
+                            "order_id": order_id,
+                            "trade_id": trade_id,
+                            "side": side,
+                            "price": fill_px,
+                            "qty": fill_qty,
+                            "remaining": remaining,
+                        },
                     )
                 )
-            elif remaining > 0 and order_type == "MARKET":
-                self._order_status[order_id] = "CANCELLED"
-                direct.append((
-                    None,
-                    {
-                        "type": "cancel",
-                        "order_id": order_id,
-                        "symbol": symbol,
-                        "cancelled_qty": remaining,
-                        "reason": "market_unfilled",
-                    },
-                ))
+                direct.append(
+                    (
+                        best.conn_id,
+                        {
+                            "type": "fill",
+                            "order_id": best.order_id,
+                            "trade_id": trade_id,
+                            "side": best.side,
+                            "price": fill_px,
+                            "qty": fill_qty,
+                            "remaining": best.remaining,
+                        },
+                    )
+                )
+
+                if best.remaining == 0:
+                    self._orders_meta[best.order_id] = (best.conn_id, "filled")
+                    opp_book.remove(best)
+
+            if remaining > 0 and order_type == "limit":
+                own_book = self._bids if side == "buy" else self._asks
+                own_book.append(
+                    RestingOrder(
+                        order_id=order_id,
+                        side=side,
+                        price=price,
+                        remaining=remaining,
+                        seq=next(self._arrival_seq),
+                        conn_id=conn_id,
+                    )
+                )
+            elif remaining > 0 and order_type == "market":
+                self._orders_meta[order_id] = (conn_id, "cancelled")
+                direct.append(
+                    (
+                        conn_id,
+                        {
+                            "type": "cancelled",
+                            "order_id": order_id,
+                            "remaining": remaining,
+                            "reason": "market_unfilled",
+                        },
+                    )
+                )
             else:
-                self._order_status[order_id] = "FILLED"
+                self._orders_meta[order_id] = (conn_id, "filled")
 
-            update = self.book_update(symbol)
+            upd = self._make_book_update(increment=True)
+            return direct, [upd]
 
-        return direct, [update]
-
-    def _handle_cancel(self, owner: str, msg: dict) -> Tuple[List[Tuple[Optional[str], dict]], List[dict]]:
-        order_id = msg.get("order_id")
-        if not isinstance(order_id, str) or not order_id.strip():
-            return [(None, {"type": "reject", "order_id": order_id, "reason": "bad_order_id"})], []
-        order_id = order_id.strip()
-
-        msg_owner = msg.get("client_id")
-        eff_owner = msg_owner.strip() if isinstance(msg_owner, str) and msg_owner.strip() else owner
+    def _handle_cancel(self, conn_id: int, msg: dict) -> Tuple[List[Tuple[int, dict]], List[dict]]:
+        raw_oid = msg.get("order_id")
+        if not _is_strict_int(raw_oid):
+            return self._malformed()
+        oid = int(raw_oid)
 
         with self._lock:
-            status = self._order_status.get(order_id)
-            if status is None:
-                return [(None, {"type": "reject", "order_id": order_id, "reason": "unknown_order"})], []
-            if status == "FILLED":
-                return [(None, {"type": "reject", "order_id": order_id, "reason": "already_filled"})], []
-            if status == "CANCELLED":
-                return [(None, {"type": "reject", "order_id": order_id, "reason": "already_cancelled"})], []
+            meta = self._orders_meta.get(oid)
+            if meta is None:
+                upd = self._make_book_update(increment=True)
+                return [
+                    (
+                        conn_id,
+                        {
+                            "type": "ack",
+                            "for": "cancel",
+                            "order_id": oid,
+                            "status": "rejected",
+                            "reason": "unknown_order",
+                        },
+                    )
+                ], [upd]
 
-            for symbol, book in self._books.items():
+            owner_conn, status = meta
+            if status == "filled":
+                upd = self._make_book_update(increment=True)
+                return [
+                    (
+                        conn_id,
+                        {
+                            "type": "ack",
+                            "for": "cancel",
+                            "order_id": oid,
+                            "status": "rejected",
+                            "reason": "already_filled",
+                        },
+                    )
+                ], [upd]
+            if status == "cancelled":
+                upd = self._make_book_update(increment=True)
+                return [
+                    (
+                        conn_id,
+                        {
+                            "type": "ack",
+                            "for": "cancel",
+                            "order_id": oid,
+                            "status": "rejected",
+                            "reason": "already_cancelled",
+                        },
+                    )
+                ], [upd]
+            if owner_conn != conn_id:
+                upd = self._make_book_update(increment=True)
+                return [
+                    (
+                        conn_id,
+                        {
+                            "type": "ack",
+                            "for": "cancel",
+                            "order_id": oid,
+                            "status": "rejected",
+                            "reason": "not_owner",
+                        },
+                    )
+                ], [upd]
+
+            removed_qty = 0
+            for book in (self._bids, self._asks):
                 for idx, order in enumerate(book):
-                    if order.order_id == order_id:
-                        if order.owner != eff_owner:
-                            return [(None, {"type": "reject", "order_id": order_id, "reason": "not_owner"})], []
-                        cancelled_qty = order.qty
+                    if order.order_id == oid:
+                        removed_qty = order.remaining
                         del book[idx]
-                        self._order_status[order_id] = "CANCELLED"
-                        update = self.book_update(symbol)
-                        return (
-                            [(None, {"type": "ack", "order_id": order_id, "symbol": symbol, "action": "CANCEL", "status": "CANCELLED", "cancelled_qty": cancelled_qty})],
-                            [update],
-                        )
-
-        return [(None, {"type": "reject", "order_id": order_id, "reason": "unknown_order"})], []
+                        break
+            self._orders_meta[oid] = (owner_conn, "cancelled")
+            upd = self._make_book_update(increment=True)
+            return [
+                (
+                    conn_id,
+                    {
+                        "type": "ack",
+                        "for": "cancel",
+                        "order_id": oid,
+                        "status": "cancelled",
+                        "remaining": removed_qty,
+                    },
+                )
+            ], [upd]
 
 
 class ExchangeServer:
-    """Multi-client NDJSON TCP server wrapping MatchingEngine."""
+    """Multi-client Contract 2 v1.0 TCP NDJSON server."""
 
     def __init__(self, host: str = "0.0.0.0", port: int = 9000) -> None:
         self.host = host
         self.port = port
         self.engine = MatchingEngine()
         self._clients_lock = threading.Lock()
-        self._clients: Dict[str, socket.socket] = {}
-        self._owner_to_conn: Dict[str, socket.socket] = {}
-        self._client_ids = itertools.count(1)
+        self._clients: Dict[int, socket.socket] = {}
+        self._client_locks: Dict[int, threading.Lock] = {}
+        self._conn_ids = itertools.count(1)
         self._stop_event = threading.Event()
         self._sock: Optional[socket.socket] = None
         self.bound_port: int = port
 
-    def _send_json(self, conn: socket.socket, payload: dict) -> bool:
+    def _send_json(self, conn_id: int, payload: dict) -> bool:
+        with self._clients_lock:
+            conn = self._clients.get(conn_id)
+            lock = self._client_locks.get(conn_id)
+        if conn is None or lock is None:
+            return False
+        data = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
         try:
-            data = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
-            conn.sendall(data)
+            with lock:
+                conn.sendall(data)
             return True
         except OSError:
             return False
@@ -339,79 +402,54 @@ class ExchangeServer:
         if not events:
             return
         with self._clients_lock:
-            targets = list(self._clients.items())
-        dead: List[str] = []
-        for cid, conn in targets:
+            cids = list(self._clients.keys())
+        for cid in cids:
             for ev in events:
-                if not self._send_json(conn, ev):
-                    dead.append(cid)
+                if not self._send_json(cid, ev):
                     break
-        if dead:
-            with self._clients_lock:
-                for cid in dead:
-                    self._clients.pop(cid, None)
 
-    def _client_loop(self, conn_id: str, conn: socket.socket) -> None:
-        registered_owners: List[str] = [conn_id]
-        with self._clients_lock:
-            self._owner_to_conn[conn_id] = conn
+    def _client_loop(self, conn_id: int, conn: socket.socket) -> None:
+        buf = bytearray()
         try:
-            with conn, conn.makefile("r", encoding="utf-8", errors="replace") as reader:
-                for raw_line in reader:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    if len(raw_line.encode("utf-8", errors="replace")) > 4096:
-                        self._send_json(conn, {"type": "error", "order_id": None, "reason": "line_too_long"})
-                        with self.engine._lock:
-                            upd = self.engine.book_update("SIM")
-                        self._send_json(conn, upd)
-                        continue
-                    try:
-                        msg = json.loads(line)
-                    except json.JSONDecodeError:
-                        self._send_json(conn, {"type": "error", "order_id": None, "reason": "bad_json"})
-                        with self.engine._lock:
-                            upd = self.engine.book_update("SIM")
-                        self._send_json(conn, upd)
-                        continue
-                    if not isinstance(msg, dict):
-                        self._send_json(conn, {"type": "error", "order_id": None, "reason": "bad_json"})
-                        with self.engine._lock:
-                            upd = self.engine.book_update("SIM")
-                        self._send_json(conn, upd)
-                        continue
+            while not self._stop_event.is_set():
+                try:
+                    chunk = conn.recv(4096)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    break
+                buf.extend(chunk)
 
-                    cid_field = msg.get("client_id")
-                    if isinstance(cid_field, str) and cid_field.strip():
-                        owner = cid_field.strip()
-                        with self._clients_lock:
-                            self._owner_to_conn[owner] = conn
-                        if owner not in registered_owners:
-                            registered_owners.append(owner)
-                    else:
-                        owner = conn_id
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl == -1:
+                        # Guard against unbounded lines without newline
+                        if len(buf) > MAX_LINE_BYTES:
+                            # Drain until next newline or EOF
+                            buf.clear()
+                            direct, broadcasts = self.engine._malformed()
+                            for _, payload in direct:
+                                self._send_json(conn_id, payload)
+                            self._broadcast(broadcasts)
+                        break
 
-                    direct, broadcasts = self.engine.handle_message(owner, msg)
-                    for target_owner, payload in direct:
-                        if target_owner is None:
-                            self._send_json(conn, payload)
-                        else:
-                            with self._clients_lock:
-                                target_conn = self._owner_to_conn.get(target_owner)
-                            if target_conn is not None and target_conn is not conn:
-                                self._send_json(target_conn, payload)
-                            elif target_conn is conn:
-                                self._send_json(conn, payload)
+                    raw_line = bytes(buf[: nl + 1])
+                    del buf[: nl + 1]
+                    direct, broadcasts = self.engine.handle_raw_line(conn_id, raw_line)
+                    for target_cid, payload in direct:
+                        cid = conn_id if target_cid == -1 else target_cid
+                        self._send_json(cid, payload)
                     self._broadcast(broadcasts)
         except OSError:
             pass
         finally:
             with self._clients_lock:
                 self._clients.pop(conn_id, None)
-                for ow in registered_owners:
-                    if self._owner_to_conn.get(ow) is conn:
-                        self._owner_to_conn.pop(ow, None)
+                self._client_locks.pop(conn_id, None)
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     def start(self) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -433,9 +471,11 @@ class ExchangeServer:
                 continue
             except OSError:
                 break
-            cid = f"conn-{next(self._client_ids)}"
+            conn.settimeout(1.0)
+            cid = next(self._conn_ids)
             with self._clients_lock:
                 self._clients[cid] = conn
+                self._client_locks[cid] = threading.Lock()
             t = threading.Thread(target=self._client_loop, args=(cid, conn), daemon=True)
             t.start()
 
@@ -453,11 +493,11 @@ class ExchangeServer:
                 except OSError:
                     pass
             self._clients.clear()
-            self._owner_to_conn.clear()
+            self._client_locks.clear()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Paradox Singularity Contract 2 Exchange Server")
+    parser = argparse.ArgumentParser(description="Paradox Singularity Contract 2 v1.0 Exchange Server")
     parser.add_argument("--port", type=int, required=True, help="TCP port to listen on")
     parser.add_argument("--host", default="0.0.0.0", help="Host interface to bind")
     args = parser.parse_args()

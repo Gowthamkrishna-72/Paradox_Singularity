@@ -188,6 +188,35 @@ class TestHorizonContract1Clis(unittest.TestCase):
             self.assertAlmostEqual(float(rows[1]["equity"]), 999.00, places=4)
             self.assertAlmostEqual(float(rows[2]["equity"]), 999.00, places=4)
 
+    def test_backtest_bt09_missing_held_ticker_excluded_from_v(self):
+        """R4 with R7 clarified: held ticker missing on rebalance day is left out of V."""
+        with tempfile.TemporaryDirectory() as tmp:
+            prices = Path(tmp) / "prices.csv"
+            weights = Path(tmp) / "weights.csv"
+            out = Path(tmp) / "equity.csv"
+
+            with prices.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "ticker", "open", "high", "low", "close", "volume"])
+                w.writerow(["2024-01-01", "AAA", "100", "100", "100", "100", "1000"])
+                w.writerow(["2024-01-01", "BBB", "50", "50", "50", "50", "1000"])
+                w.writerow(["2024-01-02", "AAA", "100", "100", "100", "100", "1000"])
+                w.writerow(["2024-01-02", "BBB", "50", "50", "50", "50", "1000"])
+                # Day 3: AAA is halted (missing), BBB is present.
+                w.writerow(["2024-01-03", "BBB", "50", "50", "50", "50", "1000"])
+
+            with weights.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "ticker", "weight"])
+                w.writerow(["2024-01-01", "AAA", "0.5"])  # Buy 5 AAA @ 100 -> cash = 499.5
+                w.writerow(["2024-01-02", "BBB", "1.0"])  # Day 3: AAA omitted from V -> V = 499.5
+
+            run_backtest(prices, weights, initial_cash=1000.0, cost_rate=0.001, out_path=out)
+            with out.open("r", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            # Day 3: AAA skipped (5 sh * 100 last close = 500); BBB buys 499.5/50 (fee 0.4995) -> eq = 999.0005
+            self.assertAlmostEqual(float(rows[2]["equity"]), 999.0005, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

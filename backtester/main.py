@@ -115,14 +115,16 @@ def run_backtest(
 
             # Step 1: Execute any pending rebalance decided on an earlier date (< date).
             if pending_weights is not None:
+                # Per docs/backtester_spec_v1.md (R4 with R7 clarified):
+                # a held ticker with no row on the execution date is left out of V.
                 open_equity = cash
                 for ticker, qty in shares.items():
                     if abs(qty) <= 0.0:
                         continue
                     bar = day_prices.get(ticker)
                     bar_open = bar[0] if bar is not None else None
-                    px = bar_open if bar_open is not None else last_close.get(ticker, 0.0)
-                    open_equity += qty * px
+                    if bar_open is not None:
+                        open_equity += qty * bar_open
 
                 # Consider both currently held tickers (omitted -> sell to 0)
                 # and tickers in the rebalance target.

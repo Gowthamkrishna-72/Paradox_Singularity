@@ -1,9 +1,8 @@
-"""Integration tests for Contract 2 NDJSON TCP exchange server and market-making bot."""
+"""Integration tests for exact Contract 2 v1.0 exchange server and market-making bot."""
 
 import json
 import socket
 import threading
-import time
 import unittest
 
 from bots.main import MarketMakerBot
@@ -17,20 +16,16 @@ class _LineClient:
         self._reader = self.sock.makefile("r", encoding="utf-8")
 
     def send(self, payload: dict) -> None:
-        self.sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        self.sock.sendall((json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8"))
 
-    def recv(self, skip_types: tuple[str, ...] = ("book_update",)) -> dict:
-        while True:
-            line = self._reader.readline()
-            if not line:
-                raise AssertionError("Socket closed before expected message")
-            msg = json.loads(line)
-            if msg.get("type") not in skip_types:
-                return msg
+    def send_raw(self, raw: bytes) -> None:
+        self.sock.sendall(raw)
 
-    def send_and_recv(self, payload: dict) -> dict:
-        self.send(payload)
-        return self.recv()
+    def recv(self) -> dict:
+        line = self._reader.readline()
+        if not line:
+            raise AssertionError("Socket closed before expected message")
+        return json.loads(line)
 
     def close(self) -> None:
         try:
@@ -39,7 +34,7 @@ class _LineClient:
             self.sock.close()
 
 
-class TestContract2ExchangeAndBot(unittest.TestCase):
+class TestContract2V1ExchangeAndBot(unittest.TestCase):
     def setUp(self):
         self.server = ExchangeServer(host="127.0.0.1", port=0)
         self.server.start()
@@ -51,89 +46,151 @@ class TestContract2ExchangeAndBot(unittest.TestCase):
         self.server.stop()
         self.thread.join(timeout=2.0)
 
-    def test_four_concurrent_clients_match_and_cancel(self):
-        clients = [_LineClient("127.0.0.1", self.port, timeout=2.0) for _ in range(4)]
+    def test_contract2_full_lifecycle(self):
+        # Match Contract 2 connection handshake: open c1, reset & wait, then open c2, reset & wait.
+        c1 = _LineClient("127.0.0.1", self.port)
+        c1.send({"type": "reset", "tick": 5})
+        u1 = c1.recv()
+        self.assertEqual(u1, {"type": "book_update", "seq": 0, "bids": [], "asks": [], "last_trade": None})
+
+        c2 = _LineClient("127.0.0.1", self.port)
         try:
-            # Client 0 posts a resting sell order.
-            ack = clients[0].send_and_recv(
-                {"type": "new_order", "order_id": "s1", "symbol": "SIM", "side": "SELL", "order_type": "LIMIT", "price": 101.0, "qty": 10},
-            )
-            self.assertEqual(ack["type"], "ack")
-            self.assertEqual(ack["status"], "ACCEPTED")
+            c2.send({"type": "reset", "tick": 5})
+            u2 = c2.recv()
+            u1 = c1.recv()
+            self.assertEqual(u2, {"type": "book_update", "seq": 0, "bids": [], "asks": [], "last_trade": None})
+            self.assertEqual(u1, u2)
 
-            # Duplicate ID rejected.
-            dup = clients[1].send_and_recv(
-                {"type": "new_order", "order_id": "s1", "symbol": "SIM", "side": "BUY", "order_type": "LIMIT", "price": 101.0, "qty": 5},
-            )
-            self.assertEqual(dup["type"], "reject")
+            # ME-01 / ME-05: c1 posts sell 10 @ 10020
+            c1.send({"type": "new_order", "client_id": "s1", "side": "sell", "price": 10020, "qty": 10})
+            ack1 = c1.recv()
+            self.assertEqual(ack1["type"], "ack")
+            self.assertEqual(ack1["for"], "new_order")
+            self.assertEqual(ack1["status"], "accepted")
+            oid_s1 = ack1["order_id"]
+            self.assertIsInstance(oid_s1, int)
+            upd = c1.recv()
+            self.assertEqual(upd["seq"], 1)
+            self.assertEqual(upd["asks"], [[10020, 10]])
+            self.assertEqual(c2.recv(), upd)
 
-            # Client 1 sends a crossing buy order -> partial fill at resting price 101.0.
-            clients[1].send(
-                {"type": "new_order", "order_id": "b1", "symbol": "SIM", "side": "BUY", "order_type": "LIMIT", "price": 102.0, "qty": 4},
-            )
-            received = [clients[1].recv(), clients[1].recv()]
-            self.assertEqual(received[0]["type"], "ack")
-            self.assertEqual(received[1]["type"], "fill")
-            self.assertEqual(received[1]["price"], 101.0)
-            self.assertEqual(received[1]["qty"], 4)
+            # ME-12: off_tick rejected AND consumes client_id (ME-26)
+            c2.send({"type": "new_order", "client_id": "bad1", "side": "buy", "price": 10022, "qty": 5})
+            rej = c2.recv()
+            self.assertEqual(rej, {"type": "ack", "for": "new_order", "client_id": "bad1", "status": "rejected", "reason": "off_tick"})
+            self.assertEqual(c2.recv()["seq"], 2)
+            self.assertEqual(c1.recv()["seq"], 2)
 
-            # Client 2 cannot cancel Client 0's order.
-            rej = clients[2].send_and_recv({"type": "cancel", "order_id": "s1"})
-            self.assertEqual(rej["reason"], "not_owner")
+            c2.send({"type": "new_order", "client_id": "bad1", "side": "buy", "price": 10020, "qty": 5})
+            dup = c2.recv()
+            self.assertEqual(dup["reason"], "duplicate_client_id")
+            self.assertEqual(c2.recv()["seq"], 3)
+            self.assertEqual(c1.recv()["seq"], 3)
 
-            # Client 0 cancels remaining 6 shares (skip its maker fill first).
-            clients[0].send({"type": "cancel", "order_id": "s1"})
-            c0_events = []
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
-                ev = clients[0].recv()
-                c0_events.append(ev)
-                if ev.get("type") == "ack" and ev.get("action") == "CANCEL":
-                    break
-            cancel_ack = next(e for e in c0_events if e.get("action") == "CANCEL")
-            self.assertEqual(cancel_ack["cancelled_qty"], 6)
+            # Partial cross: c2 buys 4 @ 10025 -> fills at resting 10020, incoming fill before resting fill
+            c2.send({"type": "new_order", "client_id": "b1", "side": "buy", "price": 10025, "qty": 4})
+            b_ack = c2.recv()
+            self.assertEqual(b_ack["status"], "accepted")
+            b_fill = c2.recv()
+            s_fill = c1.recv()
+            self.assertEqual(b_fill["type"], "fill")
+            self.assertEqual(s_fill["type"], "fill")
+            self.assertEqual(b_fill["trade_id"], s_fill["trade_id"])
+            self.assertEqual(b_fill["price"], 10020)
+            self.assertEqual(b_fill["qty"], 4)
+            self.assertEqual(b_fill["remaining"], 0)
+            self.assertEqual(s_fill["remaining"], 6)
+            upd = c2.recv()
+            self.assertEqual(upd["asks"], [[10020, 6]])
+            self.assertEqual(upd["last_trade"], 10020)
+            self.assertEqual(c1.recv(), upd)
 
-            # Second cancel gets already_cancelled; unknown order gets unknown_order.
-            c_again = clients[0].send_and_recv({"type": "cancel", "order_id": "s1"})
-            self.assertEqual(c_again["reason"], "already_cancelled")
-            c_unk = clients[0].send_and_recv({"type": "cancel", "order_id": "nope"})
-            self.assertEqual(c_unk["reason"], "unknown_order")
+            # ME-10: c2 cannot cancel c1's order -> not_owner
+            c2.send({"type": "cancel", "order_id": oid_s1})
+            self.assertEqual(c2.recv()["reason"], "not_owner")
+            self.assertEqual(c2.recv()["type"], "book_update")
+            self.assertEqual(c1.recv()["type"], "book_update")
 
-            # Off-tick and bad_qty rejections.
-            off_tick = clients[0].send_and_recv(
-                {"type": "new_order", "order_id": "ot1", "symbol": "SIM", "side": "BUY", "order_type": "LIMIT", "price": 100.005, "qty": 1},
-            )
-            self.assertEqual(off_tick["reason"], "off_tick")
-            bad_qty = clients[0].send_and_recv(
-                {"type": "new_order", "order_id": "bq1", "symbol": "SIM", "side": "BUY", "order_type": "LIMIT", "price": 100.0, "qty": 0},
-            )
-            self.assertEqual(bad_qty["reason"], "bad_qty")
+            # ME-07 / ME-09: c1 cancels remaining 6, second cancel gets already_cancelled
+            c1.send({"type": "cancel", "order_id": oid_s1})
+            c_ack = c1.recv()
+            self.assertEqual(c_ack, {"type": "ack", "for": "cancel", "order_id": oid_s1, "status": "cancelled", "remaining": 6})
+            self.assertEqual(c1.recv()["asks"], [])
+            self.assertEqual(c2.recv()["asks"], [])
 
-            # Reset clears book & IDs while preserving tick.
-            rst = clients[0].send_and_recv({"type": "reset"})
-            self.assertEqual(rst["action"], "RESET")
-            self.assertEqual(rst["tick"], 0.01)
+            c1.send({"type": "cancel", "order_id": oid_s1})
+            self.assertEqual(c1.recv()["reason"], "already_cancelled")
+            self.assertEqual(c1.recv()["type"], "book_update")
+            self.assertEqual(c2.recv()["type"], "book_update")
+
+            # ME-13: market order on empty book -> ack, cancelled(market_unfilled), book_update
+            c1.send({"type": "new_order", "client_id": "m1", "side": "buy", "qty": 3, "order_type": "market"})
+            m_ack = c1.recv()
+            self.assertEqual(m_ack["status"], "accepted")
+            m_can = c1.recv()
+            self.assertEqual(m_can, {"type": "cancelled", "order_id": m_ack["order_id"], "remaining": 3, "reason": "market_unfilled"})
+            self.assertEqual(c1.recv()["type"], "book_update")
+            self.assertEqual(c2.recv()["type"], "book_update")
+
+            # ME-27: malformed line -> error + book_update, server stays up
+            c1.send_raw(b"{not-json}\n")
+            self.assertEqual(c1.recv(), {"type": "error", "reason": "malformed"})
+            self.assertEqual(c1.recv()["type"], "book_update")
+            self.assertEqual(c2.recv()["type"], "book_update")
+
+            # ME-29: reset without tick keeps tick=5
+            c1.send({"type": "reset"})
+            self.assertEqual(c1.recv()["seq"], 0)
+            self.assertEqual(c2.recv()["seq"], 0)
+            c1.send({"type": "new_order", "client_id": "tcheck", "side": "buy", "price": 10002, "qty": 1})
+            self.assertEqual(c1.recv()["reason"], "off_tick")
+            self.assertEqual(c1.recv()["seq"], 1)
+            self.assertEqual(c2.recv()["seq"], 1)
         finally:
-            for c in clients:
-                c.close()
+            c1.close()
+            c2.close()
 
-    def test_market_making_bot_respects_position_limits(self):
-        bot = MarketMakerBot(symbol="SIM", max_position=100)
-        bot_thread = threading.Thread(target=bot.run, args=("127.0.0.1", self.port, 0.8), daemon=True)
-        bot_thread.start()
-        time.sleep(0.15)
+    def test_market_maker_bot_simulator_protocol(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
 
-        # Send a taker order that lifts the bot's resting ask.
-        with socket.create_connection(("127.0.0.1", self.port), timeout=2.0) as taker:
-            taker.settimeout(2.0)
-            taker.sendall(
-                (json.dumps({"type": "new_order", "order_id": "t1", "symbol": "SIM", "side": "BUY", "order_type": "MARKET", "qty": 3}) + "\n").encode("utf-8")
-            )
-            time.sleep(0.2)
+        bot = MarketMakerBot()
+        t = threading.Thread(target=bot.run, args=("127.0.0.1", port), daemon=True)
+        t.start()
 
-        bot_thread.join(timeout=2.0)
-        self.assertGreaterEqual(bot.fills_count, 1)
-        self.assertLessEqual(abs(bot.position), 100)
+        conn, _ = srv.accept()
+        try:
+            conn.settimeout(2.0)
+            reader = conn.makefile("r", encoding="utf-8")
+
+            def send(obj: dict) -> None:
+                conn.sendall((json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8"))
+
+            send({"type": "session_start", "session": "s1", "tick": 5, "steps": 2, "step_ms": 100, "max_inventory": 100, "max_msgs_per_step": 5})
+            send({"type": "book_update", "seq": 1, "bids": [[9995, 10]], "asks": [[10005, 10]], "last_trade": 10000})
+            send({"type": "step", "n": 1, "t_ms": 100, "inventory": 0, "cash": 0})
+
+            msgs = []
+            while True:
+                m = json.loads(reader.readline())
+                msgs.append(m)
+                if m["type"] == "end_step":
+                    break
+            self.assertEqual(msgs[-1], {"type": "end_step", "n": 1})
+            orders = [m for m in msgs if m["type"] == "new_order"]
+            self.assertEqual(len(orders), 2)
+            for o in orders:
+                self.assertEqual(o["price"] % 5, 0)
+            self.assertLessEqual(len(msgs) - 1, 5)
+
+            send({"type": "session_end", "pnl": 0, "inventory": 0, "penalty": 0})
+            reader.close()
+        finally:
+            conn.close()
+            srv.close()
+            t.join(timeout=2.0)
 
 
 if __name__ == "__main__":
