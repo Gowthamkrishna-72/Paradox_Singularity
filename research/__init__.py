@@ -1,0 +1,1 @@
+"""Paradox Singularity research module."""

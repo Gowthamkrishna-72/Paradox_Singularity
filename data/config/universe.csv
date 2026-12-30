@@ -1,0 +1,51 @@
+ticker,company,category
+RELIANCE,Reliance Industries,Large-cap
+HDFCBANK,HDFC Bank,Large-cap
+ICICIBANK,ICICI Bank,Large-cap
+INFY,Infosys,Large-cap
+TCS,Tata Consultancy Services,Large-cap
+SBIN,State Bank of India,Large-cap
+BHARTIARTL,Bharti Airtel,Large-cap
+LT,Larsen and Toubro,Large-cap
+ITC,ITC,Large-cap
+AXISBANK,Axis Bank,Large-cap
+KOTAKBANK,Kotak Mahindra Bank,Large-cap
+M&M,Mahindra and Mahindra,Large-cap
+BAJFINANCE,Bajaj Finance,Large-cap
+MARUTI,Maruti Suzuki,Large-cap
+SUNPHARMA,Sun Pharmaceutical,Large-cap
+TITAN,Titan Company,Large-cap
+NTPC,NTPC,Large-cap
+POWERGRID,Power Grid Corporation,Large-cap
+ONGC,Oil and Natural Gas Corporation,Large-cap
+TMPV,Tata Motors,Large-cap
+MCX,Multi Commodity Exchange,Mid-cap
+LAURUSLABS,Laurus Labs,Mid-cap
+FEDERALBNK,Federal Bank,Mid-cap
+PAYTM,One 97 Communications,Mid-cap
+PERSISTENT,Persistent Systems,Mid-cap
+COFORGE,Coforge,Mid-cap
+BHEL,Bharat Heavy Electricals,Mid-cap
+DIXON,Dixon Technologies,Mid-cap
+EXIDEIND,Exide Industries,Mid-cap
+HAVELLS,Havells India,Mid-cap
+POLYCAB,Polycab India,Mid-cap
+COCHINSHIP,Cochin Shipyard,Mid-cap
+ASHOKLEY,Ashok Leyland,Mid-cap
+BIOCON,Biocon,Mid-cap
+NMDC,NMDC,Mid-cap
+SONACOMS,Sona BLW Precision Forgings,Small-cap
+WELCORP,Welspun Corp,Small-cap
+KARURVYSYA,Karur Vysya Bank,Small-cap
+NAVINFLUOR,Navin Fluorine International,Small-cap
+RBLBANK,RBL Bank,Small-cap
+DELHIVERY,Delhivery,Small-cap
+REDINGTON,Redington,Small-cap
+HFCL,HFCL,Small-cap
+GLAND,Gland Pharma,Small-cap
+CDSL,Central Depository Services,Small-cap
+CUB,City Union Bank,Small-cap
+RAILTEL,RailTel Corporation,Small-cap
+RITES,RITES,Small-cap
+ZENSARTECH,Zensar Technologies,Small-cap
+ZENTEC,Zen Technologies,Small-cap

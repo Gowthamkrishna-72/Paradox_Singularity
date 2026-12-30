@@ -1,0 +1,21 @@
+SINGULARITY HISTORICAL SOURCE RECONCILIATION REPORT
+====================================================
+Source directory: data\raw\historical_2021_2026\extracted
+Consolidated CSV: data\processed\historical_2021_2026\historical_prices_2021_2026.csv
+SQLite database: data\logs\historical_reconciliation.sqlite
+
+Source files processed: 1233
+Legacy files: 623
+UDiFF files: 610
+Source EQ records checked: 2494000
+Source non-EQ/non-CM skipped: 964185
+Unique source keys recorded: 2494000
+Output records in database: 2494000
+Matched keys: 2494000
+Missing in output: 0
+Orphan in output (source_seen=0): 0
+Field comparisons: 12470000
+Field mismatches: 0
+Mismatch log: data\logs\historical_reconciliation_mismatches.csv
+
+RECONCILIATION: PASS

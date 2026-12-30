@@ -39,3 +39,27 @@ Thumbs.db
 
 # Raw downloaded data
 data/raw/
+
+
+
+
+# Compiled executables
+*.exe
+*.out
+
+# Object files
+*.o
+
+# Temporary files
+*.tmp
+
+# VS Code settings
+.vscode/
+
+# Raw corporate action downloads
+data/corporate_actions/raw/
+
+# Large generated historical datasets and SQLite databases
+*.sqlite
+*.sqlite-journal
+data/processed/historical_2021_2026/

@@ -1,0 +1,26 @@
+SINGULARITY FULL HISTORICAL VALIDATION REPORT
+================================================
+Input: data\processed\historical_2021_2026\historical_prices_2021_2026.csv
+Calendar: data\config\trading_calendar.csv
+
+Expected records: 2494000
+Actual records: 2494000
+Unique date/ticker keys: 2494000
+Duplicate date/ticker keys: 0
+Malformed rows: 0
+Invalid dates: 0
+Non-trading dates: 0
+Empty tickers: 0
+Missing fields: 0
+Invalid prices: 0
+Non-positive prices: 0
+Invalid OHLC: 0
+Invalid volume: 0
+Calendar sessions: 1233
+Dataset dates: 1233
+Missing calendar dates: 0
+Unexpected dataset dates: 0
+First date: 2021-12-27
+Last date: 2026-12-24
+
+FULL HISTORICAL STRUCTURAL VALIDATION: PASS

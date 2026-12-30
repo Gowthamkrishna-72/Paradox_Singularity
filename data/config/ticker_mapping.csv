@@ -1,0 +1,4 @@
+source_symbol,canonical_symbol,company,mapping_type,notes
+CITYUNIONBANK,CUB,City Union Bank,universe_alias,Universe label mapped to NSE symbol
+ZEN,ZENTEC,Zen Technologies,universe_alias,Universe label mapped to NSE symbol
+TATAMOTORS,TATAMOTORS,Tata Motors,demerger_historical,Historical pre-demerger security; do not automatically map to TMPV or TMCV

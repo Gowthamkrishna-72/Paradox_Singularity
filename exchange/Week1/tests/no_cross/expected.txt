@@ -1,0 +1,18 @@
+New BUY order: ID 1, Price 90, Quantity 10
+
+New SELL order: ID 2, Price 100, Quantity 5
+
+New BUY order: ID 3, Price 85, Quantity 8
+
+New SELL order: ID 4, Price 110, Quantity 6
+
+========== ORDER BOOK ==========
+
+BUY ORDERS:
+ID: 1 Price: 90 Quantity: 10
+ID: 3 Price: 85 Quantity: 8
+
+SELL ORDERS:
+ID: 2 Price: 100 Quantity: 5
+ID: 4 Price: 110 Quantity: 6
+================================

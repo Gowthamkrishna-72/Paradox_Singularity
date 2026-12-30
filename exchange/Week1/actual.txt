@@ -1,0 +1,24 @@
+New BUY order: ID 1, Price 100, Quantity 10
+
+New SELL order: ID 2, Price 95, Quantity 5
+TRADE: SELL ID 2 matched with BUY ID 1 | Price: 100 | Quantity: 5
+
+New BUY order: ID 3, Price 95, Quantity 5
+
+New SELL order: ID 4, Price 100, Quantity 8
+TRADE: SELL ID 4 matched with BUY ID 1 | Price: 100 | Quantity: 5
+
+New BUY order: ID 5, Price 105, Quantity 6
+TRADE: BUY ID 5 matched with SELL ID 4 | Price: 100 | Quantity: 3
+
+New SELL order: ID 6, Price 105, Quantity 4
+TRADE: SELL ID 6 matched with BUY ID 5 | Price: 105 | Quantity: 3
+
+========== ORDER BOOK ==========
+
+BUY ORDERS:
+ID: 3 Price: 95 Quantity: 5
+
+SELL ORDERS:
+ID: 6 Price: 105 Quantity: 1
+================================
