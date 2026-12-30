@@ -410,6 +410,7 @@ class ExchangeServer:
 
     def _client_loop(self, conn_id: int, conn: socket.socket) -> None:
         buf = bytearray()
+        dropping = False
         try:
             while not self._stop_event.is_set():
                 try:
@@ -423,19 +424,21 @@ class ExchangeServer:
                 while True:
                     nl = buf.find(b"\n")
                     if nl == -1:
-                        # Guard against unbounded lines without newline
-                        if len(buf) > MAX_LINE_BYTES:
-                            # Drain until next newline or EOF
+                        if dropping:
                             buf.clear()
-                            direct, broadcasts = self.engine._malformed()
-                            for _, payload in direct:
-                                self._send_json(conn_id, payload)
-                            self._broadcast(broadcasts)
+                        elif len(buf) > MAX_LINE_BYTES:
+                            # Mark line oversized and discard until its terminating newline
+                            dropping = True
+                            buf.clear()
                         break
 
                     raw_line = bytes(buf[: nl + 1])
                     del buf[: nl + 1]
-                    direct, broadcasts = self.engine.handle_raw_line(conn_id, raw_line)
+                    if dropping:
+                        dropping = False
+                        direct, broadcasts = self.engine._malformed()
+                    else:
+                        direct, broadcasts = self.engine.handle_raw_line(conn_id, raw_line)
                     for target_cid, payload in direct:
                         cid = conn_id if target_cid == -1 else target_cid
                         self._send_json(cid, payload)

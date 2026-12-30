@@ -192,6 +192,45 @@ class TestContract2V1ExchangeAndBot(unittest.TestCase):
             srv.close()
             t.join(timeout=2.0)
 
+    def test_me28_max_line_and_client_id(self):
+        c1 = _LineClient("127.0.0.1", self.port)
+        try:
+            c1.send({"type": "reset", "tick": 5})
+            self.assertEqual(c1.recv()["seq"], 0)
+
+            # 32-char client_id padded to EXACTLY 4,096 bytes including '\n'
+            cid32 = "a" * 32
+            base = json.dumps(
+                {"type": "new_order", "client_id": cid32, "side": "buy", "price": 10000, "qty": 1},
+                separators=(",", ":"),
+            ).encode("utf-8")
+            padded_4096 = base + (b" " * (4096 - len(base) - 1)) + b"\n"
+            self.assertEqual(len(padded_4096), 4096)
+            c1.send_raw(padded_4096)
+            ack = c1.recv()
+            self.assertEqual(ack["status"], "accepted")
+            self.assertEqual(ack["client_id"], cid32)
+            self.assertEqual(c1.recv()["seq"], 1)
+
+            # 33-char client_id -> malformed + book_update
+            cid33 = "b" * 33
+            c1.send({"type": "new_order", "client_id": cid33, "side": "buy", "price": 10000, "qty": 1})
+            self.assertEqual(c1.recv(), {"type": "error", "reason": "malformed"})
+            self.assertEqual(c1.recv()["seq"], 2)
+
+            # Oversized multi-chunk line (> 8,000 bytes, no early error) -> EXACTLY ONE malformed + book_update
+            c1.send_raw(b"x" * 4500)
+            c1.send_raw(b"y" * 4500 + b"\n")
+            self.assertEqual(c1.recv(), {"type": "error", "reason": "malformed"})
+            self.assertEqual(c1.recv()["seq"], 3)
+
+            # Next valid order still succeeds with seq=4
+            c1.send({"type": "new_order", "client_id": "ok-after-big", "side": "sell", "price": 10005, "qty": 1})
+            self.assertEqual(c1.recv()["status"], "accepted")
+            self.assertEqual(c1.recv()["seq"], 4)
+        finally:
+            c1.close()
+
 
 if __name__ == "__main__":
     unittest.main()
